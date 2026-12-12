@@ -14,21 +14,16 @@ public class BambooFarmClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        // คำสั่ง /set a, /set b, /plant start, /plant stop (ฝั่ง client)
         ClientCommandRegistrationCallback.EVENT.register(
                 (dispatcher, registryAccess) -> BambooCommands.register(dispatcher));
 
-        // stick (ทางเลือกเสริม)
         UseBlockCallback.EVENT.register(SurveyWand::onUseBlock);
 
-        // ทุก tick ฝั่ง client: วิ่งปลูกไผ่
         ClientTickEvents.START_CLIENT_TICK.register(BambooPlanter::tick);
 
-        // แผง UI (กด M)
         BambooUi.init();
-
-        // ไฮไลต์สีฟ้าช่องที่ต้องปลูก
         BambooHighlight.init();
+        BambooProgress.init();
 
         LOGGER.info("Bamboo Farm (client) loaded!");
     }
