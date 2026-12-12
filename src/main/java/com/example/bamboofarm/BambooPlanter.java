@@ -11,7 +11,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -209,8 +208,7 @@ public final class BambooPlanter {
             // สำรอง: crosshair โดนสิ่งอื่นบังนานเกินไป -> วางตรงๆ ที่ผิวบนของพื้นใต้ช่องเป้าหมาย กันค้าง
             Vec3 hit = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
             BlockHitResult result = new BlockHitResult(hit, Direction.UP, target.below(), false);
-            InteractionResult r = mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
-            if (r.consumesAction()) p.swing(InteractionHand.MAIN_HAND);
+            mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
             missTicks = 0;
         }
     }
