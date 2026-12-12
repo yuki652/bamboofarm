@@ -27,6 +27,9 @@ public class BambooFarmClient implements ClientModInitializer {
         // แผง UI (กด M)
         BambooUi.init();
 
+        // ไฮไลต์สีฟ้าช่องที่ต้องปลูก
+        BambooHighlight.init();
+
         LOGGER.info("Bamboo Farm (client) loaded!");
     }
 }
