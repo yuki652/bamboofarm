@@ -8,23 +8,25 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** ม็อดฝั่ง client ล้วน: ลงเฉพาะในเครื่องผู้เล่น เซิร์ฟเวอร์ไม่ต้องมีม็อด */
 public class BambooFarmClient implements ClientModInitializer {
-	public static final String MOD_ID = "bamboofarm";
-	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+    public static final String MOD_ID = "bamboofarm";
+    public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
-	@Override
-	public void onInitializeClient() {
-		// คำสั่งฝั่ง client: /set a, /set b, /plant start, /plant stop
-		ClientCommandRegistrationCallback.EVENT.register(
-				(dispatcher, registryAccess) -> BambooCommands.register(dispatcher));
+    @Override
+    public void onInitializeClient() {
+        // คำสั่ง /set a, /set b, /plant start, /plant stop (ฝั่ง client)
+        ClientCommandRegistrationCallback.EVENT.register(
+                (dispatcher, registryAccess) -> BambooCommands.register(dispatcher));
 
-		// stick (ทางเลือกเสริม)
-		UseBlockCallback.EVENT.register(SurveyWand::onUseBlock);
+        // stick (ทางเลือกเสริม)
+        UseBlockCallback.EVENT.register(SurveyWand::onUseBlock);
 
-		// ทุก tick ของ client: เดิน + ปลูก
-		ClientTickEvents.START_CLIENT_TICK.register(BambooPlanter::tick);
+        // ทุก tick ฝั่ง client: วิ่งปลูกไผ่
+        ClientTickEvents.START_CLIENT_TICK.register(BambooPlanter::tick);
 
-		LOGGER.info("Bamboo Farm (client) loaded!");
-	}
+        // แผง UI (กด M)
+        BambooUi.init();
+
+        LOGGER.info("Bamboo Farm (client) loaded!");
+    }
 }
