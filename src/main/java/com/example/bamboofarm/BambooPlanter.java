@@ -160,7 +160,7 @@ public final class BambooPlanter {
             return;
         }
         // เปิดเมนู/แชท/ช่องเก็บของอยู่ -> พัก (ไม่เกี่ยวกับหน้าต่างถูกย่อหรือไม่)
-        if (mc.screen != null) {
+        if (mc.gui.screen() != null) {
             releaseKeys(mc);
             yawVel = 0;
             pitchVel = 0;
