@@ -104,7 +104,7 @@ public final class BambooPlanter {
             return;
         }
         // เปิดเมนูอยู่ -> พักการเดิน
-        if (mc.screen != null) {
+        if (!mc.mouseHandler.isMouseGrabbed()) {
             releaseKeys(mc);
             return;
         }
@@ -183,7 +183,6 @@ public final class BambooPlanter {
         BlockHitResult hit = new BlockHitResult(hitPos, Direction.UP, ground, false);
 
         mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, hit);
-        p.swing(InteractionHand.MAIN_HAND);
     }
 
     /** หาตำแหน่งที่ปลูกได้ในคอลัมน์ (x,z) ใกล้ความสูงของผู้เล่น คืน null ถ้าปลูกแล้ว/ปลูกไม่ได้ */
@@ -194,7 +193,7 @@ public final class BambooPlanter {
             BlockState st = level.getBlockState(pos);
             if (st.is(Blocks.BAMBOO) || st.is(Blocks.BAMBOO_SAPLING)) return null; // ปลูกแล้ว
             if (st.canBeReplaced()
-                    && level.getBlockState(pos.below()).is(BlockTags.BAMBOO_PLANTABLE_ON)) {
+                    && level.getBlockState(pos.below()).is(BlockTags.SUPPORTS_BAMBOO)) {
                 return pos;
             }
         }
