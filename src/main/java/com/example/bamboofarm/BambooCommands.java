@@ -2,7 +2,7 @@ package com.example.bamboofarm;
 
 import com.mojang.brigadier.CommandDispatcher;
 
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -18,13 +18,13 @@ public final class BambooCommands {
     private BambooCommands() {}
 
     public static void register(CommandDispatcher<FabricClientCommandSource> dispatcher) {
-        dispatcher.register(ClientCommandManager.literal("set")
-                .then(ClientCommandManager.literal("a").executes(c -> corner(c.getSource(), true)))
-                .then(ClientCommandManager.literal("b").executes(c -> corner(c.getSource(), false))));
+        dispatcher.register(ClientCommands.literal("set")
+                .then(ClientCommands.literal("a").executes(c -> corner(c.getSource(), true)))
+                .then(ClientCommands.literal("b").executes(c -> corner(c.getSource(), false))));
 
-        dispatcher.register(ClientCommandManager.literal("plant")
-                .then(ClientCommandManager.literal("start").executes(c -> toggle(c.getSource(), true)))
-                .then(ClientCommandManager.literal("stop").executes(c -> toggle(c.getSource(), false))));
+        dispatcher.register(ClientCommands.literal("plant")
+                .then(ClientCommands.literal("start").executes(c -> toggle(c.getSource(), true)))
+                .then(ClientCommands.literal("stop").executes(c -> toggle(c.getSource(), false))));
     }
 
     private static int corner(FabricClientCommandSource src, boolean isA) {
