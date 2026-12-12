@@ -1,5 +1,6 @@
 package com.example.bamboofarm;
 
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -31,9 +32,10 @@ public final class BambooPlanter {
     private enum Phase { GOTO, PLANT }
     private static Phase phase = Phase.GOTO;
 
-    private static final float LOOK_TURN = 25.0f;    // องศา/tick ตอนวิ่ง
-    private static final float AIM_TURN = 30.0f;     // องศา/tick ตอนเล็งปลูก
-    private static final float AIM_TOLERANCE = 4.0f; // ความคลาดเคลื่อนที่ยอมให้กดปลูก (องศา)
+    // การหมุนมุมมอง: หมุนแบบ "ชะลอเข้าหาเป้า" (ease-out) ไม่กระชาก
+    private static final float EASE = 0.4f;          // สัดส่วนของมุมที่เหลือที่หมุนต่อ tick (น้อย = นุ่มขึ้น/ช้าลง)
+    private static final float LOOK_MAX = 20.0f;     // องศา/tick สูงสุดตอนวิ่ง
+    private static final float AIM_MAX = 25.0f;      // องศา/tick สูงสุดตอนเล็งปลูก
     private static final double MIN_PLANT_DIST = 0.8; // ไม่ปลูกช่องที่ชิดตัวเกินไป (กันชนตัวผู้เล่น)
     private static final int USE_COOLDOWN = 4;       // tick ระหว่างการกดคลิกขวา (เท่าเกมปกติ)
     private static final int STUCK_TICKS = 50;
@@ -50,6 +52,11 @@ public final class BambooPlanter {
     private static double lastProgress;
     private static int useCooldown;
     private static boolean useRelease;
+
+    // มุมที่ต้องการหมุนไป (ตั้งตอนต้น tick แล้วไปหมุนจริงตอนท้าย tick เพื่อให้กล้องสอดแทรกนุ่ม)
+    private static boolean wantTurn;
+    private static float wantYaw, wantPitch, wantMax;
+    private static boolean endHooked;
 
     public static int areaOf(BlockPos a, BlockPos b) {
         return (Math.abs(a.getX() - b.getX()) + 1) * (Math.abs(a.getZ() - b.getZ()) + 1);
@@ -92,7 +99,12 @@ public final class BambooPlanter {
         exitWait = 0;
         useCooldown = 0;
         useRelease = false;
+        wantTurn = false;
         resetProgress();
+        if (!endHooked) {
+            ClientTickEvents.END_CLIENT_TICK.register(BambooPlanter::endTick);
+            endHooked = true;
+        }
         active = true;
         SurveyWand.msg(p, "เริ่มวิ่งปลูก " + areaOf(pa, pb) + " ช่อง (" + nLanes
                 + " เลน) /plant stop เพื่อหยุด ถือไผ่ไว้ใน hotbar");
@@ -100,6 +112,7 @@ public final class BambooPlanter {
 
     public static void stop(LocalPlayer p, boolean announce) {
         active = false;
+        wantTurn = false;
         releaseKeys(Minecraft.getInstance());
         if (announce) {
             // ปลูกครบแล้ว: ล้างมาร์คทิ้ง ไฮไลต์สีฟ้าจะได้ไม่กลับมาเมื่อขุดไผ่ไปเก็บ
@@ -184,7 +197,7 @@ public final class BambooPlanter {
             return;
         }
 
-        turn(p, laneYaw, 20.0f, LOOK_TURN);
+        want(laneYaw, 20.0f, LOOK_MAX);
         steer(mc, p, dx, dz, 0.3, 0.3);
 
         if (dist > lastProgress - 0.01) stuck++; else stuck = 0;
@@ -219,21 +232,24 @@ public final class BambooPlanter {
 
         if (target != null) {
             Vec3 aim = aimPoint(level, target);
-            Vec3 eye = p.getEyePosition();
+            // เล็งจากตำแหน่งตาที่คาดว่าจะอยู่ใน tick หน้า (ชดเชยการเดินถอยหลัง) จะได้ไม่ตามหลัง
+            Vec3 eye = p.getEyePosition().add(p.getDeltaMovement());
             double dx = aim.x - eye.x, dy = aim.y - eye.y, dz = aim.z - eye.z;
             double horiz = Math.sqrt(dx * dx + dz * dz);
             float yaw = (float) (Mth.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f;
             float pitch = (float) (-(Mth.atan2(dy, horiz) * 180.0 / Math.PI));
-            turn(p, yaw, pitch, AIM_TURN);
+            want(yaw, pitch, AIM_MAX);
 
-            if (useCooldown == 0 && error(p, yaw, pitch) < AIM_TOLERANCE) {
+            // กดปลูกเมื่อเส้นสายตาตกลงในช่องเป้าหมายจริงๆ
+            boolean air = level.getBlockState(target).isAir();
+            if (useCooldown == 0 && looksAt(p, target, air ? target.getY() : target.getY() + 0.3)) {
                 mc.options.keyUse.setDown(true); // เกมจะคลิกขวาปลูกเอง (แกว่งแขนตามปกติ)
                 useRelease = true;
                 useCooldown = USE_COOLDOWN;
             }
         } else {
             // ไม่มีเป้า: มองไปข้างหน้าเฉียงลงเล็กน้อย
-            turn(p, laneYaw, 35.0f, AIM_TURN);
+            want(laneYaw, 35.0f, AIM_MAX);
         }
 
         if (atExit) {
@@ -263,16 +279,47 @@ public final class BambooPlanter {
         mc.options.keyJump.setDown(p.horizontalCollision && p.onGround());
     }
 
-    /** หมุนมุมมองเข้าหาเป้าหมายทีละ step องศา */
-    private static void turn(LocalPlayer p, float yaw, float pitch, float step) {
-        float dy = Mth.wrapDegrees(yaw - p.getYRot());
-        float dp = pitch - p.getXRot();
-        p.setYRot(p.getYRot() + Mth.clamp(dy, -step, step));
-        p.setXRot(Mth.clamp(p.getXRot() + Mth.clamp(dp, -step, step), -90.0f, 90.0f));
+    /** ขอหมุนมุมมองไปทางนี้ (ไปหมุนจริงตอนท้าย tick) */
+    private static void want(float yaw, float pitch, float max) {
+        wantYaw = yaw;
+        wantPitch = pitch;
+        wantMax = max;
+        wantTurn = true;
     }
 
-    private static float error(LocalPlayer p, float yaw, float pitch) {
-        return Math.max(Math.abs(Mth.wrapDegrees(yaw - p.getYRot())), Math.abs(pitch - p.getXRot()));
+    /** ท้าย tick: หมุนเข้าหามุมที่ขอแบบชะลอลง กล้องจะสอดแทรกระหว่างเฟรมให้เองจึงลื่น */
+    private static void endTick(Minecraft mc) {
+        if (!active || !wantTurn) return;
+        wantTurn = false;
+        LocalPlayer p = mc.player;
+        if (p == null) return;
+        float dy = Mth.wrapDegrees(wantYaw - p.getYRot());
+        float dp = wantPitch - p.getXRot();
+        p.setYRot(p.getYRot() + ease(dy, wantMax));
+        p.setXRot(Mth.clamp(p.getXRot() + ease(dp, wantMax), -90.0f, 90.0f));
+    }
+
+    private static float ease(float diff, float max) {
+        if (Math.abs(diff) < 0.2f) return diff;
+        return Mth.clamp(diff * EASE, -max, max);
+    }
+
+    /** เส้นสายตาปัจจุบันตัดระนาบพื้น planeY ในช่อง target หรือไม่ (เผื่อขอบช่อง 0.12) */
+    private static boolean looksAt(LocalPlayer p, BlockPos target, double planeY) {
+        Vec3 eye = p.getEyePosition();
+        double yaw = Math.toRadians(p.getYRot());
+        double pitch = Math.toRadians(p.getXRot());
+        double dx = -Math.sin(yaw) * Math.cos(pitch);
+        double dy = -Math.sin(pitch);
+        double dz = Math.cos(yaw) * Math.cos(pitch);
+        if (dy > -0.05) return false;
+        double t = (planeY - eye.y) / dy;
+        if (t <= 0 || t > 4.5) return false;
+        double hx = eye.x + dx * t;
+        double hz = eye.z + dz * t;
+        double m = 0.12;
+        return hx > target.getX() + m && hx < target.getX() + 1 - m
+                && hz > target.getZ() + m && hz < target.getZ() + 1 - m;
     }
 
     /** จุดที่จะเล็ง: ผิวบนของพื้น (ถ้าช่องว่าง) หรือกลางพืชที่จะถูกแทนที่ */
