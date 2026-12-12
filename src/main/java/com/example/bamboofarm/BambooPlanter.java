@@ -10,6 +10,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -33,8 +35,10 @@ public final class BambooPlanter {
 
     private static final float TURN_YAW = 18.0f;       // องศา/tick สูงสุดตอนเลี้ยวซ้ายขวา
     private static final float TURN_PITCH = 10.0f;     // องศา/tick สูงสุดตอนก้ม/เงย
-    private static final double WALK_STOP_DIST = 1.3;  // เข้าใกล้ช่องเป้าหมายเท่านี้แล้วปล่อยปุ่มเดิน
-    private static final double PLACE_MAX_DIST = 2.0;  // ระยะแนวราบสูงสุดที่ยอมกดวาง
+    // ต้องเข้าใกล้ช่องเป้าหมายมากๆ เพื่อให้ลำแสงเล็งตกแนวดิ่งชัน ไม่ไปเฉี่ยวต้นที่เพิ่งปลูก (สาเหตุที่ปลูกได้แค่ 1-2 ต้นแล้วติด)
+    private static final double WALK_STOP_DIST = 0.9;  // เข้าใกล้ช่องเป้าหมายเท่านี้แล้วปล่อยปุ่มเดิน
+    private static final double PLACE_MAX_DIST = 1.15; // ระยะแนวราบสูงสุดที่ยอมกดวาง
+    private static final int MISS_TICKS_FALLBACK = 6;  // crosshair ชี้ไม่ตรงนานเท่านี้ -> วางตรงๆ แทน
     private static final float ALIGN_TOL = 8.0f;      // เล็งคลาดได้กี่องศาก่อนกดวาง
     private static final int STUCK_TICKS = 40;         // ไม่ขยับกี่ tick ถือว่าติด
     private static final int TARGET_TIMEOUT = 160;     // ช่องเดียวใช้เวลาเกินนี้ให้ข้าม
@@ -45,6 +49,7 @@ public final class BambooPlanter {
     private static int pass;
     private static int stuck;
     private static int cursorTicks;
+    private static int missTicks;
     private static int lastCursor;
     private static Vec3 lastPos;
 
@@ -146,6 +151,7 @@ public final class BambooPlanter {
         if (cursor != lastCursor) {
             lastCursor = cursor;
             cursorTicks = 0;
+            missTicks = 0;
         }
         if (++cursorTicks > TARGET_TIMEOUT) { // ช่องนี้ไม่คืบหน้า ข้ามไป
             cursor++;
@@ -193,10 +199,20 @@ public final class BambooPlanter {
         }
 
         // ---- ปลูก: กดปุ่มใช้ไอเทมของเกมเอง เฉพาะตอน crosshair ชี้ช่องเป้าหมายจริง ----
-        boolean canPlace = horiz <= PLACE_MAX_DIST
-                && yawErr < ALIGN_TOL && pitchErr < ALIGN_TOL
-                && hitMatches(mc, target);
+        boolean inPosition = horiz <= PLACE_MAX_DIST && yawErr < ALIGN_TOL && pitchErr < ALIGN_TOL;
+        boolean canPlace = inPosition && hitMatches(mc, target);
         mc.options.keyUse.setDown(canPlace);
+
+        if (canPlace) {
+            missTicks = 0;
+        } else if (inPosition && ++missTicks >= MISS_TICKS_FALLBACK) {
+            // สำรอง: crosshair โดนสิ่งอื่นบังนานเกินไป -> วางตรงๆ ที่ผิวบนของพื้นใต้ช่องเป้าหมาย กันค้าง
+            Vec3 hit = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
+            BlockHitResult result = new BlockHitResult(hit, Direction.UP, target.below(), false);
+            InteractionResult r = mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
+            if (r.consumesAction()) p.swing(InteractionHand.MAIN_HAND);
+            missTicks = 0;
+        }
     }
 
     /** crosshair ชี้ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (หรือชี้พืชที่จะถูกแทนที่) หรือไม่ */
