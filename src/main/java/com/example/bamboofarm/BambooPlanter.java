@@ -32,13 +32,18 @@ public final class BambooPlanter {
 
     public static boolean active;
 
-    private static final float TURN_YAW = 18.0f;       // องศา/tick สูงสุดตอนเลี้ยวซ้ายขวา
-    private static final float TURN_PITCH = 10.0f;     // องศา/tick สูงสุดตอนก้ม/เงย
+    // การหมุนหัวแบบนุ่ม: เร่งทีละนิด -> ชะลอตอนใกล้ถึง (ไม่หมุนเร็วคงที่แล้วหยุดกึก)
+    private static final float YAW_GAIN = 0.28f;       // ยิ่งสูงยิ่งตามเป้าไวขึ้น
+    private static final float YAW_MAX = 12.0f;        // องศา/tick สูงสุดซ้าย-ขวา
+    private static final float YAW_ACCEL = 2.5f;       // เร่ง/ผ่อนความเร็วได้ไม่เกินนี้ต่อ tick
+    private static final float PITCH_GAIN = 0.22f;
+    private static final float PITCH_MAX = 6.0f;       // องศา/tick สูงสุดก้ม-เงย
+    private static final float PITCH_ACCEL = 1.2f;
     // ต้องเข้าใกล้ช่องเป้าหมายมากๆ เพื่อให้ลำแสงเล็งตกแนวดิ่งชัน ไม่ไปเฉี่ยวต้นที่เพิ่งปลูก (สาเหตุที่ปลูกได้แค่ 1-2 ต้นแล้วติด)
     private static final double WALK_STOP_DIST = 0.9;  // เข้าใกล้ช่องเป้าหมายเท่านี้แล้วปล่อยปุ่มเดิน
     private static final double PLACE_MAX_DIST = 1.15; // ระยะแนวราบสูงสุดที่ยอมกดวาง
     private static final int MISS_TICKS_FALLBACK = 6;  // crosshair ชี้ไม่ตรงนานเท่านี้ -> วางตรงๆ แทน
-    private static final float ALIGN_TOL = 8.0f;      // เล็งคลาดได้กี่องศาก่อนกดวาง
+    private static final float ALIGN_TOL = 10.0f;     // เล็งคลาดได้กี่องศาก่อนกดวาง
     private static final int STUCK_TICKS = 40;         // ไม่ขยับกี่ tick ถือว่าติด
     private static final int TARGET_TIMEOUT = 160;     // ช่องเดียวใช้เวลาเกินนี้ให้ข้าม
     private static final int MAX_PASSES = 2;           // วนตรวจรอบสุดท้ายเพื่อซ่อมช่องที่พลาด
@@ -49,6 +54,8 @@ public final class BambooPlanter {
     private static int stuck;
     private static int cursorTicks;
     private static int missTicks;
+    private static float yawVel;     // ความเร็วหมุนปัจจุบัน (องศา/tick)
+    private static float pitchVel;
     private static int lastCursor;
     private static Vec3 lastPos;
 
@@ -77,6 +84,8 @@ public final class BambooPlanter {
         cursor = 0;
         pass = 0;
         lastCursor = -1;
+        yawVel = 0;
+        pitchVel = 0;
         resetMotion();
         active = true;
         SurveyWand.msg(p, "เริ่มวิ่งปลูก " + path.size() + " ช่อง (/plant stop เพื่อหยุด) ถือไผ่ไว้ใน hotbar");
@@ -114,6 +123,8 @@ public final class BambooPlanter {
         // เปิดเมนูอยู่ (เมาส์ไม่ได้ถูกล็อกในเกม) -> พัก
         if (!mc.mouseHandler.isMouseGrabbed()) {
             releaseKeys(mc);
+            yawVel = 0;
+            pitchVel = 0;
             return;
         }
 
@@ -232,12 +243,24 @@ public final class BambooPlanter {
         return false;
     }
 
-    /** หมุนมุมมองเข้าหาเป้าหมายทีละนิด (yaw/pitch จำกัดองศาต่อ tick) */
+    /**
+     * หมุนมุมมองเข้าหาเป้าหมายแบบนุ่ม: ความเร็วหมุนแปรตามระยะที่เหลือ (ใกล้แล้วช้าลง)
+     * และเปลี่ยนความเร็วได้ทีละนิดเท่านั้น จึงออกตัว/เบรกแบบค่อยเป็นค่อยไป
+     */
     private static void turn(LocalPlayer p, float yaw, float pitch) {
         float dyaw = Mth.wrapDegrees(yaw - p.getYRot());
         float dpitch = pitch - p.getXRot();
-        p.setYRot(p.getYRot() + Mth.clamp(dyaw, -TURN_YAW, TURN_YAW));
-        p.setXRot(Mth.clamp(p.getXRot() + Mth.clamp(dpitch, -TURN_PITCH, TURN_PITCH), -90.0f, 90.0f));
+
+        yawVel = approach(yawVel, Mth.clamp(dyaw * YAW_GAIN, -YAW_MAX, YAW_MAX), YAW_ACCEL);
+        pitchVel = approach(pitchVel, Mth.clamp(dpitch * PITCH_GAIN, -PITCH_MAX, PITCH_MAX), PITCH_ACCEL);
+
+        p.setYRot(p.getYRot() + yawVel);
+        p.setXRot(Mth.clamp(p.getXRot() + pitchVel, -90.0f, 90.0f));
+    }
+
+    /** ขยับ current เข้าหา desired ไม่เกิน maxDelta ต่อครั้ง */
+    private static float approach(float current, float desired, float maxDelta) {
+        return current + Mth.clamp(desired - current, -maxDelta, maxDelta);
     }
 
     /** จุดที่จะเล็ง: ผิวบนของพื้น (ถ้าช่องว่าง) หรือกลางพืชที่จะถูกแทนที่ */
