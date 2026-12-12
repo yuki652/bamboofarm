@@ -7,43 +7,46 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * เดินจริงทีละช่องแบบงูเลื้อย (serpentine) พอถึงช่องไหนก็ "หันหน้า/ก้มหัว" ไปมองช่องที่อยู่ข้างหลัง
- * แล้วกดปุ่มใช้ไอเทม (คลิกขวา) ด้วยเกมเองตามปกติ เหมือนผู้เล่นปลูกด้วยมือ
- * (ไม่ส่งแพ็กเก็ตวางบล็อกเอง จึงมีท่าแกว่งแขนและเล็งตรงตำแหน่งจริง)
+ * วิ่งแล้วปลูกต่อเนื่อง ไม่หยุดหันหลัง
+ *
+ * หลักการ: เล็งไปที่ "ช่องถัดไปที่ยังไม่ได้ปลูก" ซึ่งอยู่ข้างหน้าเสมอ (มองต่ำลงเล็กน้อยเหมือนคนวิ่งปลูก)
+ * วิ่ง (sprint) เข้าหาช่องนั้นจนถึงระยะที่วางได้ แล้วกดปุ่มใช้ไอเทมของเกมเอง
+ * กดเฉพาะตอนที่ crosshair ของเกมชี้ถูกช่องจริง (กันไม่ให้ไปคลิกโดนต้นที่ปลูกแล้ว)
+ * หัวหมุนแบบค่อยเป็นค่อยไป ไม่หมุนสะบัดไปมองช่องข้างหลังอีกต่อไป
  */
 public final class BambooPlanter {
     private BambooPlanter() {}
 
     public static boolean active;
 
-    private enum Phase { WALK, AIM, COOLDOWN }
-    private static Phase phase = Phase.WALK;
+    private static final float TURN_YAW = 18.0f;       // องศา/tick สูงสุดตอนเลี้ยวซ้ายขวา
+    private static final float TURN_PITCH = 10.0f;     // องศา/tick สูงสุดตอนก้ม/เงย
+    private static final double WALK_STOP_DIST = 1.3;  // เข้าใกล้ช่องเป้าหมายเท่านี้แล้วปล่อยปุ่มเดิน
+    private static final double PLACE_MAX_DIST = 2.0;  // ระยะแนวราบสูงสุดที่ยอมกดวาง
+    private static final float ALIGN_TOL = 8.0f;      // เล็งคลาดได้กี่องศาก่อนกดวาง
+    private static final int STUCK_TICKS = 40;         // ไม่ขยับกี่ tick ถือว่าติด
+    private static final int TARGET_TIMEOUT = 160;     // ช่องเดียวใช้เวลาเกินนี้ให้ข้าม
+    private static final int MAX_PASSES = 2;           // วนตรวจรอบสุดท้ายเพื่อซ่อมช่องที่พลาด
 
-    private static final double ARRIVE_DIST = 0.35;
-    private static final int STUCK_TICKS = 40;
-    private static final float WALK_TURN = 60.0f;   // องศา/tick ตอนเดิน
-    private static final float AIM_TURN = 25.0f;    // องศา/tick ตอนหันไปปลูก (เห็นการหันชัด)
-    private static final float AIM_TOLERANCE = 2.0f;
-
-    private static final List<BlockPos> path = new ArrayList<>(); // ช่องที่จะปลูก (y ไม่ใช้)
-    private static BlockPos exitCell;                             // ช่องนอกพื้นที่ ไว้ก้าวออกไปปลูกช่องสุดท้าย
-    private static int idx;                                       // waypoint ปัจจุบัน
+    private static final List<BlockPos> path = new ArrayList<>(); // ลำดับช่องแบบงูเลื้อย (y ไม่ใช้)
+    private static int cursor;       // ช่องที่กำลังจะปลูก
+    private static int pass;
     private static int stuck;
-    private static double lastDist;
-
-    private static Vec3 aimVec;
-    private static int aimTicks;
-    private static int alignedTicks;
-    private static int cooldown;
+    private static int cursorTicks;
+    private static int lastCursor;
+    private static Vec3 lastPos;
 
     public static int areaOf(BlockPos a, BlockPos b) {
         return (Math.abs(a.getX() - b.getX()) + 1) * (Math.abs(a.getZ() - b.getZ()) + 1);
@@ -67,20 +70,12 @@ public final class BambooPlanter {
             xPositive = !xPositive;
         }
 
-        BlockPos last = path.get(path.size() - 1);
-        int dx = 1, dz = 0;
-        if (path.size() > 1) {
-            BlockPos prev = path.get(path.size() - 2);
-            dx = Integer.signum(last.getX() - prev.getX());
-            dz = Integer.signum(last.getZ() - prev.getZ());
-        }
-        exitCell = new BlockPos(last.getX() + dx, 0, last.getZ() + dz);
-
-        idx = 0;
-        resetWalk();
-        phase = Phase.WALK;
+        cursor = 0;
+        pass = 0;
+        lastCursor = -1;
+        resetMotion();
         active = true;
-        SurveyWand.msg(p, "เริ่มเดินปลูก " + path.size() + " ช่อง (/plant stop เพื่อหยุด) ถือไผ่ไว้ใน hotbar");
+        SurveyWand.msg(p, "เริ่มวิ่งปลูก " + path.size() + " ช่อง (/plant stop เพื่อหยุด) ถือไผ่ไว้ใน hotbar");
     }
 
     public static void stop(LocalPlayer p, boolean announce) {
@@ -91,17 +86,14 @@ public final class BambooPlanter {
 
     private static void releaseKeys(Minecraft mc) {
         mc.options.keyUp.setDown(false);
+        mc.options.keySprint.setDown(false);
         mc.options.keyJump.setDown(false);
         mc.options.keyUse.setDown(false);
     }
 
-    private static void resetWalk() {
+    private static void resetMotion() {
         stuck = 0;
-        lastDist = Double.MAX_VALUE;
-    }
-
-    private static BlockPos waypoint(int i) {
-        return i < path.size() ? path.get(i) : exitCell;
+        lastPos = null;
     }
 
     public static void tick(Minecraft mc) {
@@ -122,109 +114,116 @@ public final class BambooPlanter {
         }
 
         if (!selectBamboo(p)) {
-            SurveyWand.msg(p, "ไม่มีไผ่ใน hotbar แล้ว หยุดเดินปลูก");
+            SurveyWand.msg(p, "ไม่มีไผ่ใน hotbar แล้ว หยุดปลูก");
             stop(p, false);
             return;
         }
 
-        if (idx > path.size()) {
+        // ข้ามช่องที่ปลูกแล้ว/ปลูกไม่ได้ จนเจอช่องที่ต้องปลูกจริง
+        BlockPos target = null;
+        while (cursor < path.size()) {
+            BlockPos cell = path.get(cursor);
+            if (!level.hasChunkAt(cell)) {
+                releaseKeys(mc); // ชังก์ยังไม่โหลด รอก่อน
+                return;
+            }
+            target = findPlantPos(level, cell.getX(), cell.getZ(), p.blockPosition().getY());
+            if (target != null) break;
+            cursor++;
+        }
+
+        if (target == null) { // จบรอบ -> ตรวจซ่อมช่องที่พลาด
+            if (pass < MAX_PASSES && anyLeft(level, p)) {
+                pass++;
+                cursor = 0;
+                resetMotion();
+                return;
+            }
             stop(p, true);
             return;
         }
 
-        switch (phase) {
-            case WALK -> walk(mc, p, level);
-            case AIM -> aim(mc, p);
-            case COOLDOWN -> {
-                mc.options.keyUse.setDown(false);
-                if (--cooldown <= 0) {
-                    idx++;
-                    resetWalk();
-                    phase = Phase.WALK;
-                }
-            }
+        if (cursor != lastCursor) {
+            lastCursor = cursor;
+            cursorTicks = 0;
         }
-    }
-
-    private static void walk(Minecraft mc, LocalPlayer p, ClientLevel level) {
-        BlockPos wp = waypoint(idx);
-        double dx = wp.getX() + 0.5 - p.getX();
-        double dz = wp.getZ() + 0.5 - p.getZ();
-        double dist = Math.sqrt(dx * dx + dz * dz);
-
-        if (dist < ARRIVE_DIST) {
-            arrive(mc, p, level);
+        if (++cursorTicks > TARGET_TIMEOUT) { // ช่องนี้ไม่คืบหน้า ข้ามไป
+            cursor++;
+            resetMotion();
+            releaseKeys(mc);
             return;
         }
 
-        float yaw = (float) (Mth.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f;
-        float err = error(p, yaw, 20.0f);
-        turn(p, yaw, 20.0f, WALK_TURN);
-        // หันเกือบตรงทางแล้วค่อยเดินหน้า
-        mc.options.keyUp.setDown(err < 45.0f);
-        mc.options.keyJump.setDown(p.horizontalCollision && p.onGround());
+        // ---- เล็ง: ค่อยๆ หันไปที่ช่องข้างหน้า ----
+        Vec3 aim = aimPoint(level, target);
+        Vec3 eye = p.getEyePosition();
+        double dx = aim.x - eye.x;
+        double dy = aim.y - eye.y;
+        double dz = aim.z - eye.z;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
 
-        if (dist > lastDist - 0.01) stuck++; else stuck = 0;
-        lastDist = Math.min(lastDist, dist);
-        if (stuck > STUCK_TICKS) {
-            arrive(mc, p, level); // ติด: ข้าม waypoint นี้ (ยังพยายามปลูกช่องก่อนหน้า)
-        }
-    }
+        // ใกล้จนมุม yaw ไม่นิ่ง -> คง yaw เดิมไว้ ไม่ให้หัวหมุนสะบัด
+        float yaw = horiz < 0.4 ? p.getYRot()
+                : (float) (Mth.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f;
+        float pitch = (float) (-(Mth.atan2(dy, horiz) * 180.0 / Math.PI));
+        turn(p, yaw, pitch);
 
-    /** ถึง waypoint แล้ว: หยุดเดิน แล้วเริ่มหันไปมองช่องก่อนหน้าเพื่อปลูก */
-    private static void arrive(Minecraft mc, LocalPlayer p, ClientLevel level) {
-        releaseKeys(mc);
-        resetWalk();
-        if (idx >= 1) {
-            BlockPos cell = path.get(idx - 1);
-            BlockPos target = findPlantPos(level, cell.getX(), cell.getZ(), p.blockPosition().getY());
-            if (target != null) {
-                aimVec = aimPoint(level, target);
-                aimTicks = 0;
-                alignedTicks = 0;
-                phase = Phase.AIM;
+        float yawErr = Math.abs(Mth.wrapDegrees(yaw - p.getYRot()));
+        float pitchErr = Math.abs(pitch - p.getXRot());
+
+        // ---- วิ่ง: เข้าหาช่องเป้าหมายจนถึงระยะที่วางได้ ----
+        boolean walking = horiz > WALK_STOP_DIST;
+        boolean forward = walking && yawErr < 50.0f;
+        mc.options.keyUp.setDown(forward);
+        mc.options.keySprint.setDown(forward && yawErr < 25.0f);
+        mc.options.keyJump.setDown(forward && p.horizontalCollision && p.onGround());
+
+        if (forward) {
+            Vec3 pos = p.position();
+            if (lastPos != null && pos.distanceToSqr(lastPos) < 0.0009) stuck++; else stuck = 0;
+            lastPos = pos;
+            if (stuck > STUCK_TICKS) { // ติดสิ่งกีดขวาง ข้ามช่องนี้
+                cursor++;
+                resetMotion();
+                releaseKeys(mc);
                 return;
             }
+        } else {
+            resetMotion();
         }
-        idx++;
+
+        // ---- ปลูก: กดปุ่มใช้ไอเทมของเกมเอง เฉพาะตอน crosshair ชี้ช่องเป้าหมายจริง ----
+        boolean canPlace = horiz <= PLACE_MAX_DIST
+                && yawErr < ALIGN_TOL && pitchErr < ALIGN_TOL
+                && hitMatches(mc, target);
+        mc.options.keyUse.setDown(canPlace);
     }
 
-    private static void aim(Minecraft mc, LocalPlayer p) {
-        Vec3 eye = p.getEyePosition();
-        double dx = aimVec.x - eye.x;
-        double dy = aimVec.y - eye.y;
-        double dz = aimVec.z - eye.z;
-        double horiz = Math.sqrt(dx * dx + dz * dz);
-        float yaw = (float) (Mth.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f;
-        float pitch = (float) (-(Mth.atan2(dy, horiz) * 180.0 / Math.PI));
-
-        turn(p, yaw, pitch, AIM_TURN);
-        aimTicks++;
-
-        if (error(p, yaw, pitch) < AIM_TOLERANCE) alignedTicks++; else alignedTicks = 0;
-
-        if (alignedTicks >= 3) {
-            // กดปุ่มใช้ไอเทม 1 tick ให้เกมวางไผ่เอง (มีท่าแกว่งแขน)
-            mc.options.keyUse.setDown(true);
-            cooldown = 4;
-            phase = Phase.COOLDOWN;
-        } else if (aimTicks > 60) {
-            idx++;
-            resetWalk();
-            phase = Phase.WALK;
+    /** crosshair ชี้ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (หรือชี้พืชที่จะถูกแทนที่) หรือไม่ */
+    private static boolean hitMatches(Minecraft mc, BlockPos target) {
+        if (!(mc.hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) {
+            return false;
         }
+        BlockPos hp = bhr.getBlockPos();
+        return (hp.equals(target.below()) && bhr.getDirection() == Direction.UP) || hp.equals(target);
     }
 
-    /** หมุนมุมมองเข้าหาเป้าหมายทีละ step องศา */
-    private static void turn(LocalPlayer p, float yaw, float pitch, float step) {
-        float dy = Mth.wrapDegrees(yaw - p.getYRot());
-        float dp = pitch - p.getXRot();
-        p.setYRot(p.getYRot() + Mth.clamp(dy, -step, step));
-        p.setXRot(Mth.clamp(p.getXRot() + Mth.clamp(dp, -step, step), -90.0f, 90.0f));
+    private static boolean anyLeft(ClientLevel level, LocalPlayer p) {
+        int refY = p.blockPosition().getY();
+        for (BlockPos cell : path) {
+            if (level.hasChunkAt(cell) && findPlantPos(level, cell.getX(), cell.getZ(), refY) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    private static float error(LocalPlayer p, float yaw, float pitch) {
-        return Math.max(Math.abs(Mth.wrapDegrees(yaw - p.getYRot())), Math.abs(pitch - p.getXRot()));
+    /** หมุนมุมมองเข้าหาเป้าหมายทีละนิด (yaw/pitch จำกัดองศาต่อ tick) */
+    private static void turn(LocalPlayer p, float yaw, float pitch) {
+        float dyaw = Mth.wrapDegrees(yaw - p.getYRot());
+        float dpitch = pitch - p.getXRot();
+        p.setYRot(p.getYRot() + Mth.clamp(dyaw, -TURN_YAW, TURN_YAW));
+        p.setXRot(Mth.clamp(p.getXRot() + Mth.clamp(dpitch, -TURN_PITCH, TURN_PITCH), -90.0f, 90.0f));
     }
 
     /** จุดที่จะเล็ง: ผิวบนของพื้น (ถ้าช่องว่าง) หรือกลางพืชที่จะถูกแทนที่ */
