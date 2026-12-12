@@ -23,7 +23,7 @@ public final class SurveyWand {
     private SurveyWand() {}
 
     public static void msg(LocalPlayer p, String text) {
-        p.displayClientMessage(Component.literal(text), false);
+        p.sendSystemMessage(Component.literal(text));
     }
 
     public static void setCorner(LocalPlayer p, boolean isA, BlockPos pos) {
