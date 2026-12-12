@@ -35,6 +35,12 @@ public final class BambooPlanter {
 
     public static boolean active;
 
+    /** ความคืบหน้าการปลูก 0..1 (ให้หลอด % ใน HUD อ่าน) */
+    public static float progress;
+    /** พื้นที่ (มาร์ค A/B) ที่ progress นี้เป็นของ */
+    public static BlockPos areaA;
+    public static BlockPos areaB;
+
     private enum Phase { WALK, PLANT }
 
     // ---- จังหวะการปลูก (ปรับได้) ----
@@ -84,12 +90,15 @@ public final class BambooPlanter {
     private static float pitchVel;
     private static boolean savedPauseOnLostFocus;
     private static boolean pauseOverridden;
+    private static boolean[] eligible;   // ช่องที่นับเป็นเป้าหมาย (ปลูกได้หรือปลูกแล้ว)
+    private static int eligibleCount;
 
     public static int areaOf(BlockPos a, BlockPos b) {
         return (Math.abs(a.getX() - b.getX()) + 1) * (Math.abs(a.getZ() - b.getZ()) + 1);
     }
 
     public static void start(LocalPlayer p) {
+        Minecraft mc = Minecraft.getInstance();
         BlockPos a = SurveyWand.a, b = SurveyWand.b;
         int minX = Math.min(a.getX(), b.getX()), maxX = Math.max(a.getX(), b.getX());
         int minZ = Math.min(a.getZ(), b.getZ()), maxZ = Math.max(a.getZ(), b.getZ());
@@ -109,6 +118,23 @@ public final class BambooPlanter {
         queue.clear();
         attempts.clear();
 
+        // นับช่องเป้าหมายทั้งหมด (ช่องที่ปลูกได้ หรือปลูกไว้แล้ว) เพื่อคิดเป็น %
+        areaA = a;
+        areaB = b;
+        progress = 0f;
+        eligible = new boolean[path.size()];
+        eligibleCount = 0;
+        ClientLevel lvl = mc.level;
+        int startY = p.blockPosition().getY();
+        for (int i = 0; i < path.size(); i++) {
+            BlockPos c = path.get(i);
+            boolean ok = lvl == null || !lvl.hasChunkAt(c)
+                    || isPlanted(lvl, c.getX(), c.getZ(), startY)
+                    || findPlantPos(lvl, c.getX(), c.getZ(), startY) != null;
+            eligible[i] = ok;
+            if (ok) eligibleCount++;
+        }
+
         walkIdx = 0;
         finalPhase = false;
         cleanupRounds = 0;
@@ -125,7 +151,6 @@ public final class BambooPlanter {
         phase = Phase.WALK;
 
         // กันเกมเปิดเมนูพัก (pause) อัตโนมัติเวลาหน้าต่างไม่ได้โฟกัส/ถูกย่อ
-        Minecraft mc = Minecraft.getInstance();
         if (!pauseOverridden) {
             savedPauseOnLostFocus = mc.options.pauseOnLostFocus;
             pauseOverridden = true;
@@ -144,6 +169,7 @@ public final class BambooPlanter {
         releaseKeys(mc);
         restoreOptions(mc);
         if (announce) {
+            progress = 1f;
             SurveyWand.a = null;
             SurveyWand.b = null;
             if (p != null) SurveyWand.msg(p, "ปลูกครบแล้ว (ล้างมาร์คแล้ว)");
@@ -205,11 +231,37 @@ public final class BambooPlanter {
 
         t++;
         int refY = p.blockPosition().getY();
+        if (t == 1 || t % 10 == 0) updateProgress(level, refY);
         if (phase == Phase.WALK) {
             walkTick(mc, p, level, refY);
         } else {
             plantTick(mc, p, level, refY);
         }
+    }
+
+    // ------------------------------------------------------------ ความคืบหน้า
+
+    private static boolean isPlanted(ClientLevel level, int x, int z, int refY) {
+        for (int dy = -2; dy <= 2; dy++) {
+            BlockState st = level.getBlockState(new BlockPos(x, refY + dy, z));
+            if (st.is(Blocks.BAMBOO) || st.is(Blocks.BAMBOO_SAPLING)) return true;
+        }
+        return false;
+    }
+
+    /** นับช่องที่ปลูกแล้วเทียบกับช่องเป้าหมายทั้งหมด (เรียกทุก 10 tick) */
+    private static void updateProgress(ClientLevel level, int refY) {
+        if (eligible == null || eligibleCount == 0) {
+            progress = 1f;
+            return;
+        }
+        int done = 0;
+        for (int i = 0; i < path.size(); i++) {
+            if (!eligible[i]) continue;
+            BlockPos c = path.get(i);
+            if (level.hasChunkAt(c) && isPlanted(level, c.getX(), c.getZ(), refY)) done++;
+        }
+        progress = Math.min(1f, done / (float) eligibleCount);
     }
 
     // ------------------------------------------------------------------ เดิน
