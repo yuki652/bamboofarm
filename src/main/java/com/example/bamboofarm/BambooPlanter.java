@@ -166,8 +166,9 @@ public final class BambooPlanter {
             restoreOptions(mc);
             return;
         }
-        // เปิดเมนู/แชท/ช่องเก็บของอยู่ -> พัก (ไม่เกี่ยวกับหน้าต่างถูกย่อหรือไม่)
-        if (mc.gui.screen() != null) {
+        // เปิดเมนู/แชท/ช่องเก็บของอยู่ -> พัก (ยกเว้นแผง UI ของม็อดนี้ ที่ยังปลูกต่อได้)
+        var screen = mc.gui.screen();
+        if (screen != null && !(screen instanceof BambooUiScreen)) {
             releaseKeys(mc);
             yawVel = 0;
             pitchVel = 0;
@@ -238,7 +239,8 @@ public final class BambooPlanter {
         // 3) ปลูกจริง: กดปุ่มใช้ไอเทมของเกมเอง เฉพาะตอน crosshair ชี้ช่องเป้าหมาย
         Vec3 hit = new Vec3(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5);
         double horizToCell = Math.hypot(hit.x - p.getX(), hit.z - p.getZ());
-        boolean windowActive = mc.isWindowActive();
+        // หน้าต่างถูกย่อ หรือเปิดแผง UI อยู่: เกมไม่ประมวลผลคลิกขวา/crosshair -> วางตรงๆ แทน
+        boolean windowActive = mc.isWindowActive() && screen == null;
         boolean inPosition = horizToCell <= PLACE_HORIZ && yawErr < ALIGN_TOL && pitchErr < ALIGN_TOL;
         boolean canPlace = windowActive && inPosition && hitMatches(mc, spot);
         mc.options.keyUse.setDown(canPlace);
