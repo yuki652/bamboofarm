@@ -26,11 +26,19 @@ import net.minecraft.world.phys.Vec3;
  * วิ่ง (sprint) เข้าหาช่องนั้นจนถึงระยะที่วางได้ แล้วกดปุ่มใช้ไอเทมของเกมเอง
  * กดเฉพาะตอนที่ crosshair ของเกมชี้ถูกช่องจริง (กันไม่ให้ไปคลิกโดนต้นที่ปลูกแล้ว)
  * หัวหมุนแบบค่อยเป็นค่อยไป ไม่หมุนสะบัดไปมองช่องข้างหลังอีกต่อไป
+ *
+ * โหมด warp (ค่าเริ่มต้น): วาร์ปไปยืนใกล้ช่องแล้ววางไผ่ตรงๆ โดยไม่หันหัว/ไม่เดิน
+ * (ตั้ง BambooPlanter.warp = false เพื่อกลับไปโหมดวิ่งปลูก)
+ *
+ * ทำงานต่อได้แม้ย่อหน้าต่าง/สลับไปโปรแกรมอื่น: ปิด pauseOnLostFocus ระหว่างปลูก
+ * และถ้าหน้าต่างไม่ active (crosshair ไม่อัปเดต) จะวางตรงๆ แทนการกดปุ่ม
  */
 public final class BambooPlanter {
     private BambooPlanter() {}
 
     public static boolean active;
+    /** true = วาร์ปแล้ววางตรงๆ ไม่หันหัว, false = วิ่งปลูกเหมือนเดิม */
+    public static boolean warp = true;
 
     // การหมุนหัวแบบนุ่ม: เร่งทีละนิด -> ชะลอตอนใกล้ถึง (ไม่หมุนเร็วคงที่แล้วหยุดกึก)
     private static final float YAW_GAIN = 0.28f;       // ยิ่งสูงยิ่งตามเป้าไวขึ้น
@@ -43,6 +51,13 @@ public final class BambooPlanter {
     private static final double WALK_STOP_DIST = 0.9;  // เข้าใกล้ช่องเป้าหมายเท่านี้แล้วปล่อยปุ่มเดิน
     private static final double PLACE_MAX_DIST = 1.15; // ระยะแนวราบสูงสุดที่ยอมกดวาง
     private static final int MISS_TICKS_FALLBACK = 6;  // crosshair ชี้ไม่ตรงนานเท่านี้ -> วางตรงๆ แทน
+    private static final int DIRECT_PLACE_DELAY = 4;   // หน่วงระหว่างวางตรงๆ (เท่าดีเลย์คลิกขวาของเกม)
+
+    // ---- โหมด warp ----
+    private static final double WARP_REACH = 4.0;      // วางได้ทุกช่องที่อยู่ในระยะนี้โดยไม่ต้องขยับ
+    private static final double MAX_HOP = 8.0;         // วาร์ปไกลสุดต่อครั้ง (เซิร์ฟเวอร์ vanilla ไม่ยอมเกิน ~10 บล็อก/tick)
+    private static final int WARP_SETTLE_TICKS = 2;    // รอให้เซิร์ฟเวอร์รับตำแหน่งใหม่ก่อนวาง
+    private static final int WARP_PLACE_DELAY = 2;     // หน่วงระหว่างวางแต่ละต้นในโหมด warp
     private static final float ALIGN_TOL = 10.0f;     // เล็งคลาดได้กี่องศาก่อนกดวาง
     private static final int STUCK_TICKS = 40;         // ไม่ขยับกี่ tick ถือว่าติด
     private static final int TARGET_TIMEOUT = 160;     // ช่องเดียวใช้เวลาเกินนี้ให้ข้าม
@@ -54,6 +69,10 @@ public final class BambooPlanter {
     private static int stuck;
     private static int cursorTicks;
     private static int missTicks;
+    private static int directCooldown;
+    private static int warpWait;
+    private static boolean savedPauseOnLostFocus;
+    private static boolean pauseOverridden;
     private static float yawVel;     // ความเร็วหมุนปัจจุบัน (องศา/tick)
     private static float pitchVel;
     private static int lastCursor;
@@ -86,15 +105,34 @@ public final class BambooPlanter {
         lastCursor = -1;
         yawVel = 0;
         pitchVel = 0;
+        directCooldown = 0;
+        warpWait = 0;
         resetMotion();
+
+        // กันเกมเปิดเมนูพัก (pause) อัตโนมัติเวลาหน้าต่างไม่ได้โฟกัส/ถูกย่อ
+        Minecraft mc = Minecraft.getInstance();
+        if (!pauseOverridden) {
+            savedPauseOnLostFocus = mc.options.pauseOnLostFocus;
+            pauseOverridden = true;
+        }
+        mc.options.pauseOnLostFocus = false;
+
         active = true;
-        SurveyWand.msg(p, "เริ่มวิ่งปลูก " + path.size() + " ช่อง (/plant stop เพื่อหยุด) ถือไผ่ไว้ใน hotbar");
+        SurveyWand.msg(p, (warp ? "เริ่มวาร์ปปลูก " : "เริ่มวิ่งปลูก ") + path.size() + " ช่อง (/plant stop เพื่อหยุด) ถือไผ่ไว้ใน hotbar ย่อหน้าต่างได้");
     }
 
     public static void stop(LocalPlayer p, boolean announce) {
         active = false;
         releaseKeys(Minecraft.getInstance());
+        restoreOptions(Minecraft.getInstance());
         if (announce && p != null) SurveyWand.msg(p, "ปลูกครบแล้ว");
+    }
+
+    private static void restoreOptions(Minecraft mc) {
+        if (pauseOverridden) {
+            mc.options.pauseOnLostFocus = savedPauseOnLostFocus;
+            pauseOverridden = false;
+        }
     }
 
     private static void releaseKeys(Minecraft mc) {
@@ -118,10 +156,11 @@ public final class BambooPlanter {
                 || !level.dimension().equals(SurveyWand.dimension)) {
             active = false;
             releaseKeys(mc);
+            restoreOptions(mc);
             return;
         }
-        // เปิดเมนูอยู่ (เมาส์ไม่ได้ถูกล็อกในเกม) -> พัก
-        if (!mc.mouseHandler.isMouseGrabbed()) {
+        // เปิดเมนู/แชท/ช่องเก็บของอยู่ -> พัก (ไม่เกี่ยวกับหน้าต่างถูกย่อหรือไม่)
+        if (mc.screen != null) {
             releaseKeys(mc);
             yawVel = 0;
             pitchVel = 0;
@@ -170,6 +209,11 @@ public final class BambooPlanter {
             return;
         }
 
+        if (warp) {
+            warpStep(mc, p, target);
+            return;
+        }
+
         // ---- เล็ง: ค่อยๆ หันไปที่ช่องข้างหน้า ----
         Vec3 aim = aimPoint(level, target);
         Vec3 eye = p.getEyePosition();
@@ -210,18 +254,70 @@ public final class BambooPlanter {
 
         // ---- ปลูก: กดปุ่มใช้ไอเทมของเกมเอง เฉพาะตอน crosshair ชี้ช่องเป้าหมายจริง ----
         boolean inPosition = horiz <= PLACE_MAX_DIST && yawErr < ALIGN_TOL && pitchErr < ALIGN_TOL;
-        boolean canPlace = inPosition && hitMatches(mc, target);
+        // หน้าต่างถูกย่อ/ไม่ได้โฟกัส: เกมไม่อัปเดต crosshair -> ใช้การวางตรงๆ แทน
+        boolean windowActive = mc.isWindowActive();
+        boolean canPlace = windowActive && inPosition && hitMatches(mc, target);
         mc.options.keyUse.setDown(canPlace);
+
+        if (directCooldown > 0) directCooldown--;
 
         if (canPlace) {
             missTicks = 0;
-        } else if (inPosition && ++missTicks >= MISS_TICKS_FALLBACK) {
-            // สำรอง: crosshair โดนสิ่งอื่นบังนานเกินไป -> วางตรงๆ ที่ผิวบนของพื้นใต้ช่องเป้าหมาย กันค้าง
-            Vec3 hit = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
-            BlockHitResult result = new BlockHitResult(hit, Direction.UP, target.below(), false);
-            mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
-            missTicks = 0;
+        } else if (inPosition) {
+            boolean blind = !windowActive;
+            if (blind || ++missTicks >= MISS_TICKS_FALLBACK) {
+                // วางตรงๆ ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (กันค้างเวลา crosshair โดนต้นอื่นบัง)
+                if (directCooldown == 0) {
+                    Vec3 hit = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
+                    BlockHitResult result = new BlockHitResult(hit, Direction.UP, target.below(), false);
+                    mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
+                    directCooldown = DIRECT_PLACE_DELAY;
+                }
+                if (!blind) missTicks = 0;
+            }
         }
+    }
+
+    /**
+     * โหมด warp: ไม่เดิน ไม่หันหัว
+     * - ถ้าช่องเป้าหมายอยู่ในระยะ -> วางไผ่ตรงๆ ที่ผิวบนของพื้นใต้ช่องนั้น
+     * - ถ้าไกลเกิน -> วาร์ปไปยืนบนช่องเป้าหมาย (ไกลเกิน MAX_HOP จะวาร์ปเป็นทอดๆ) แล้วรอให้เซิร์ฟเวอร์รับตำแหน่งก่อน
+     */
+    private static void warpStep(Minecraft mc, LocalPlayer p, BlockPos target) {
+        releaseKeys(mc);
+        if (directCooldown > 0) directCooldown--;
+        if (warpWait > 0) {
+            warpWait--;
+            return;
+        }
+
+        Vec3 hit = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
+        if (p.getEyePosition().distanceTo(hit) <= WARP_REACH) {
+            if (directCooldown == 0) {
+                BlockHitResult result = new BlockHitResult(hit, Direction.UP, target.below(), false);
+                mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
+                directCooldown = WARP_PLACE_DELAY;
+            }
+            return;
+        }
+
+        double dx = hit.x - p.getX();
+        double dz = hit.z - p.getZ();
+        double h = Math.sqrt(dx * dx + dz * dz);
+        double nx, ny, nz;
+        if (h <= MAX_HOP) {
+            nx = hit.x;
+            ny = hit.y;
+            nz = hit.z;
+        } else {
+            double k = MAX_HOP / h;
+            nx = p.getX() + dx * k;
+            ny = p.getY();
+            nz = p.getZ() + dz * k;
+        }
+        p.setPos(nx, ny, nz);
+        p.setDeltaMovement(Vec3.ZERO);
+        warpWait = WARP_SETTLE_TICKS;
     }
 
     /** crosshair ชี้ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (หรือชี้พืชที่จะถูกแทนที่) หรือไม่ */
