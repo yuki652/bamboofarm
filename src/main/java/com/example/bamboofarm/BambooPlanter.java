@@ -1,6 +1,7 @@
 package com.example.bamboofarm;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import net.minecraft.client.Minecraft;
@@ -47,8 +48,17 @@ public final class BambooPlanter {
     private static final double PLACE_MAX_DIST = 1.15;  // ไกลกว่านี้ไม่คลิกปลูก
     private static final int MISS_TICKS_FALLBACK = 6;   // เคอร์เซอร์ไม่ตรงกี่ tick ถึงสั่งวางตรงๆ
     private static final int STUCK_TICKS = 40;
-    private static final int TARGET_TIMEOUT = 160;      // ช่องเดียวใช้เวลาเกินนี้ให้ข้าม
+    private static final int TARGET_TIMEOUT = 240;      // ช่องเดียวใช้เวลาเกินนี้ให้ข้าม (แล้วกลับมาปลูกใหม่ทีหลัง)
     private static final int MAX_PASSES = 2;            // วนตรวจช่องตกค้างได้กี่รอบ
+
+    // เดินชนของ: STUCK_TICKS (40 tick = 2 วินาที) แล้วก้าวหลบข้าง จากนั้นเดินหน้าต่อ
+    private static final int DODGE_SIDE_TICKS = 7;      // ก้าวหลบข้างกี่ tick (~1.5 บล็อก)
+    private static final int DODGE_FORWARD_TICKS = 16;  // แล้วเดินหน้าต่ออีกกี่ tick
+    private static final int MAX_DODGES = 3;            // หลบกี่ครั้งต่อช่องก่อนยอมข้ามไปก่อน
+
+    // ปลูกพลาด/ข้ามช่อง: เดินกลับมาปลูกใหม่ได้กี่ครั้ง และรอให้เดินเลยไปกี่ช่องก่อนกลับมา
+    private static final int MAX_RETRIES = 3;
+    private static final int RETRY_AFTER_CELLS = 4;
 
     private static final List<BlockPos> path = new ArrayList<>();
     private static int cursor;
@@ -58,8 +68,18 @@ public final class BambooPlanter {
     private static int missTicks;
     private static float yawVel;
     private static float pitchVel;
-    private static int lastCursor;
+    private static int lastWork;
+    private static boolean lastRetry;
     private static Vec3 lastPos;
+
+    // หลบสิ่งกีดขวาง
+    private static int dodgeTicks;
+    private static int dodgeDir;       // +1 = ก้าวไปซ้าย, -1 = ไปขวา
+    private static int dodgeCount;
+
+    // ช่องที่ปลูกพลาด/ถูกข้าม รอกลับมาปลูกใหม่
+    private static final List<Integer> missed = new ArrayList<>();
+    private static int[] tries;
 
     // ใช้คำนวณความคืบหน้า
     private static boolean[] eligible;
@@ -90,9 +110,14 @@ public final class BambooPlanter {
 
         cursor = 0;
         pass = 0;
-        lastCursor = -1;
+        lastWork = -1;
+        lastRetry = false;
         yawVel = 0.0f;
         pitchVel = 0.0f;
+        dodgeTicks = 0;
+        dodgeCount = 0;
+        missed.clear();
+        tries = new int[path.size()];
         resetMotion();
 
         // เตรียมคำนวณความคืบหน้า: นับเฉพาะช่องที่ปลูกได้ (หรือปลูกแล้ว)
@@ -131,6 +156,8 @@ public final class BambooPlanter {
 
     private static void releaseKeys(Minecraft mc) {
         mc.options.keyUp.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
         mc.options.keySprint.setDown(false);
         mc.options.keyJump.setDown(false);
         mc.options.keyUse.setDown(false);
@@ -166,24 +193,42 @@ public final class BambooPlanter {
         }
 
         if (++t == 1 || t % 10 == 0) updateProgress(level, p.blockPosition().getY());
+        int refY = p.blockPosition().getY();
 
-        // หาช่องถัดไปที่ยังต้องปลูก
+        // เลือกช่องที่จะปลูก: ช่องที่เคยพลาดและถึงเวลากลับไปปลูกใหม่ก่อน ไม่งั้นช่องถัดไปตามเส้นทาง
+        int work = -1;
+        boolean retry = false;
         BlockPos target = null;
-        while (cursor < path.size()) {
-            BlockPos cell = path.get(cursor);
-            if (!level.hasChunkAt(cell)) {
-                releaseKeys(mc);
-                return;
+
+        int r = pickRetry(level, refY);
+        if (r >= 0) {
+            BlockPos cell = path.get(r);
+            target = findPlantPos(level, cell.getX(), cell.getZ(), refY);
+            if (target != null) {
+                work = r;
+                retry = true;
             }
-            target = findPlantPos(level, cell.getX(), cell.getZ(), p.blockPosition().getY());
-            if (target != null) break;
-            cursor++;
+        }
+        if (target == null) {
+            while (cursor < path.size()) {
+                BlockPos cell = path.get(cursor);
+                if (!level.hasChunkAt(cell)) {
+                    releaseKeys(mc);
+                    return;
+                }
+                target = findPlantPos(level, cell.getX(), cell.getZ(), refY);
+                if (target != null) break;
+                cursor++;
+            }
+            work = cursor;
         }
         if (target == null) {
             // ครบแล้ว: ตรวจซ้ำหาช่องตกค้าง
             if (pass < MAX_PASSES && anyLeft(level, p)) {
                 pass++;
                 cursor = 0;
+                missed.clear();
+                Arrays.fill(tries, 0);
                 resetMotion();
                 return;
             }
@@ -191,14 +236,16 @@ public final class BambooPlanter {
             return;
         }
 
-        if (cursor != lastCursor) {
-            lastCursor = cursor;
+        if (work != lastWork || retry != lastRetry) {
+            lastWork = work;
+            lastRetry = retry;
             cursorTicks = 0;
             missTicks = 0;
+            dodgeCount = 0;
+            dodgeTicks = 0;
         }
         if (++cursorTicks > TARGET_TIMEOUT) {
-            cursor++;
-            resetMotion();
+            giveUp(work, retry);   // ปลูกไม่สำเร็จ: ข้ามไปก่อน แล้วเดินกลับมาปลูกใหม่ทีหลัง
             releaseKeys(mc);
             return;
         }
@@ -220,22 +267,42 @@ public final class BambooPlanter {
         // เดินเข้าหาช่อง
         boolean walking = horiz > WALK_STOP_DIST;
         boolean forward = walking && yawErr < 50.0f;
-        mc.options.keyUp.setDown(forward);
-        mc.options.keySprint.setDown(forward && yawErr < 25.0f);
-        mc.options.keyJump.setDown(forward && p.horizontalCollision && p.onGround());
 
-        if (forward) {
-            Vec3 pos = p.position();
-            stuck = (lastPos != null && pos.distanceToSqr(lastPos) < 9.0E-4) ? stuck + 1 : 0;
-            lastPos = pos;
-            if (stuck > STUCK_TICKS) {
-                cursor++;
-                resetMotion();
-                releaseKeys(mc);
-                return;
-            }
-        } else {
+        if (dodgeTicks > 0) {
+            // กำลังหลบสิ่งกีดขวาง: ก้าวหลบข้างก่อน แล้วเดินหน้าต่อไปหาช่อง
+            dodgeTicks--;
+            boolean sidePhase = dodgeTicks >= DODGE_FORWARD_TICKS;
+            mc.options.keyUp.setDown(!sidePhase && walking);
+            mc.options.keyLeft.setDown(sidePhase && dodgeDir > 0);
+            mc.options.keyRight.setDown(sidePhase && dodgeDir < 0);
+            mc.options.keySprint.setDown(false);
+            mc.options.keyJump.setDown(p.horizontalCollision && p.onGround());
             resetMotion();
+        } else {
+            mc.options.keyLeft.setDown(false);
+            mc.options.keyRight.setDown(false);
+            mc.options.keyUp.setDown(forward);
+            mc.options.keySprint.setDown(forward && yawErr < 25.0f);
+            mc.options.keyJump.setDown(forward && p.horizontalCollision && p.onGround());
+
+            if (forward) {
+                Vec3 pos = p.position();
+                stuck = (lastPos != null && pos.distanceToSqr(lastPos) < 9.0E-4) ? stuck + 1 : 0;
+                lastPos = pos;
+                if (stuck > STUCK_TICKS) {
+                    // ชนของเกิน 2 วินาที: หลบ (ข้ามช่องก็ต่อเมื่อหลบหลายครั้งแล้วยังไม่รอด)
+                    stuck = 0;
+                    lastPos = null;
+                    if (++dodgeCount > MAX_DODGES) {
+                        giveUp(work, retry);
+                        releaseKeys(mc);
+                        return;
+                    }
+                    startDodge(level, p);
+                }
+            } else {
+                resetMotion();
+            }
         }
 
         // ปลูกเมื่อเข้าใกล้ + หันตรง + เคอร์เซอร์ชี้ที่ช่องนั้นจริง
@@ -251,6 +318,52 @@ public final class BambooPlanter {
             mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
             missTicks = 0;
         }
+    }
+
+    /** ช่องที่เคยพลาดและถึงเวลากลับไปปลูกใหม่ (เดินเลยมาแล้วอย่างน้อย N ช่อง หรือสุดเส้นทางแล้ว); ไม่มี = -1 */
+    private static int pickRetry(ClientLevel level, int refY) {
+        for (int i = 0; i < missed.size(); i++) {
+            int m = missed.get(i);
+            BlockPos c = path.get(m);
+            if (!level.hasChunkAt(c) || findPlantPos(level, c.getX(), c.getZ(), refY) == null) {
+                missed.remove(i);   // ปลูกแล้ว (หรือปลูกไม่ได้แล้ว) ไม่ต้องกลับไป
+                i--;
+                continue;
+            }
+            if (cursor >= path.size() || cursor - m >= RETRY_AFTER_CELLS) return m;
+        }
+        return -1;
+    }
+
+    /** ยอมข้ามช่องนี้ก่อน แต่จดไว้ให้กลับมาปลูกใหม่ (ไม่เกิน MAX_RETRIES ครั้ง) */
+    private static void giveUp(int idx, boolean retry) {
+        if (retry) missed.remove(Integer.valueOf(idx));
+        else cursor++;
+        tries[idx]++;
+        if (tries[idx] < MAX_RETRIES && !missed.contains(idx)) missed.add(idx);
+        dodgeTicks = 0;
+        dodgeCount = 0;
+        resetMotion();
+    }
+
+    /** เลือกด้านที่โล่งแล้วเริ่มก้าวหลบ (ถ้าโล่งทั้งสองด้านจะสลับซ้ายขวาทุกครั้ง) */
+    private static void startDodge(ClientLevel level, LocalPlayer p) {
+        double yaw = Math.toRadians(p.getYRot());
+        double lxv = Math.cos(yaw), lzv = Math.sin(yaw);   // เวกเตอร์ซ้ายของผู้เล่น
+        boolean leftFree = sideFree(level, p, lxv, lzv);
+        boolean rightFree = sideFree(level, p, -lxv, -lzv);
+        if (leftFree == rightFree) dodgeDir = (dodgeCount % 2 == 1) ? 1 : -1;
+        else dodgeDir = leftFree ? 1 : -1;
+        dodgeTicks = DODGE_SIDE_TICKS + DODGE_FORWARD_TICKS;
+    }
+
+    private static boolean sideFree(ClientLevel level, LocalPlayer p, double dx, double dz) {
+        BlockPos feet = BlockPos.containing(p.getX() + dx * 0.9, p.getY(), p.getZ() + dz * 0.9);
+        for (int up = 0; up <= 1; up++) {
+            BlockPos q = feet.above(up);
+            if (!level.getBlockState(q).getCollisionShape(level, q).isEmpty()) return false;
+        }
+        return true;
     }
 
     private static boolean hitMatches(Minecraft mc, BlockPos target) {
