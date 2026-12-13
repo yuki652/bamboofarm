@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -61,13 +62,20 @@ public final class BambooPlanter {
     private static final int MAX_CLEANUP_ROUNDS = 8;
 
     // ---- การหมุนหัวแบบนุ่ม ----
-    private static final float YAW_GAIN = 0.28f;
-    private static final float YAW_MAX = 14.0f;        // องศา/tick สูงสุดซ้าย-ขวา (ตอนหันหลังกลับ)
-    private static final float YAW_ACCEL = 2.5f;
-    private static final float PITCH_GAIN = 0.22f;
-    private static final float PITCH_MAX = 6.0f;
-    private static final float PITCH_ACCEL = 1.2f;
-    private static final float LOOK_PITCH = 25.0f;     // ก้มกี่องศาตอนเดินไปข้างหน้า
+    // สะบัดหันเร็วแบบคนใช้เมาส์ (หมุน 180° ใน ~0.25 วินาที) แล้วชะลอเข้าเป้านิ่งๆ ไม่เลย
+    private static final float YAW_GAIN = 0.5f;
+    private static final float YAW_MAX = 55.0f;        // องศา/tick สูงสุดซ้าย-ขวา
+    private static final float YAW_ACCEL = 22.0f;
+    private static final float PITCH_GAIN = 0.45f;
+    private static final float PITCH_MAX = 25.0f;
+    private static final float PITCH_ACCEL = 10.0f;
+    private static final float LOOK_PITCH = 18.0f;     // ก้มกี่องศาตอนมองไปข้างหน้าตามเลน
+
+    // จังหวะแบบคน: หยุดชั่วครู่ก่อนสะบัดหันหลัง / เว้นช่วงสุ่มระหว่างปลูกแต่ละต้น
+    private static final int REACT_MIN = 2;            // tick
+    private static final int REACT_RANGE = 4;           // 2..5 tick
+    private static final int GAP_RANGE = 3;             // 0..2 tick
+    private static final Random RNG = new Random();
 
     private static final List<BlockPos> path = new ArrayList<>(); // ลำดับช่องแบบงูเลื้อย (y ไม่ใช้)
     private static final List<BlockPos> queue = new ArrayList<>(); // ช่องที่จะปลูกรอบนี้ (ไกล -> ใกล้)
@@ -82,6 +90,7 @@ public final class BambooPlanter {
     private static int cellTicks;
     private static int walkTicks;
     private static int missTicks;
+    private static int pauseTicks;
     private static int directCooldown;
     private static int stuck;
     private static int t;
@@ -143,6 +152,7 @@ public final class BambooPlanter {
         walkTicks = 0;
         missTicks = 0;
         directCooldown = 0;
+        pauseTicks = 0;
         t = 0;
         yawVel = 0;
         pitchVel = 0;
@@ -319,6 +329,7 @@ public final class BambooPlanter {
             qi = 0;
             cellTicks = 0;
             missTicks = 0;
+            pauseTicks = REACT_MIN + RNG.nextInt(REACT_RANGE); // หยุดชั่วครู่ก่อนสะบัดหันหลัง
             phase = Phase.PLANT;
         }
     }
@@ -420,6 +431,10 @@ public final class BambooPlanter {
     private static void plantTick(Minecraft mc, LocalPlayer p, ClientLevel level, int refY) {
         releaseKeys(mc); // ยืนนิ่งตอนปลูก (keyUse จะตั้งใหม่ด้านล่าง)
         if (directCooldown > 0) directCooldown--;
+        if (pauseTicks > 0) { // จังหวะแบบคน: หยุดนิ่งแป๊บนึงก่อนเริ่ม/ระหว่างต้น
+            pauseTicks--;
+            return;
+        }
 
         if (qi >= queue.size()) {
             afterPlant(mc, p, level, refY);
@@ -475,6 +490,7 @@ public final class BambooPlanter {
         qi++;
         cellTicks = 0;
         missTicks = 0;
+        pauseTicks = RNG.nextInt(GAP_RANGE);
     }
 
     /** วางตรงๆ ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (ตัวสำรอง) */
