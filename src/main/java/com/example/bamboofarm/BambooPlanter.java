@@ -343,7 +343,7 @@ public final class BambooPlanter {
                     && level.getBlockState(pos.below()).is(BlockTags.SUPPORTS_BAMBOO)) {
                 return pos;
             }
-        }v
+        }
         return null;
     }
 }
