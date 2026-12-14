@@ -59,13 +59,20 @@ public final class BambooPlanter {
     private static final int DODGE_FORWARD_TICKS = 16;  // แล้วเดินหน้าต่ออีกกี่ tick
     private static final int MAX_DODGES = 3;            // หลบกี่ครั้งต่อช่องก่อนยอมข้ามไปก่อน
 
-    // เลือกช่องที่ใกล้ตัวที่สุดก่อนเสมอ; ช่องที่ปลูกพลาดจะพักไว้ก่อนแล้วกลับมาลองใหม่
+    // วิธีเลือกช่อง: false = เดินปลูกตามลำดับแถวเหมือนเดิม (ค่าตั้งต้น), true = เลือกช่องที่ใกล้ตัวที่สุดก่อน
+    private static final boolean NEAREST_FIRST = false;
+    private static final int RETRY_AFTER_CELLS = 4;    // (โหมดตามแถว) เดินเลยช่องที่พลาดไปกี่ช่องก่อนย้อนกลับมาปลูกใหม่
+
+    // ช่องที่ปลูกพลาดจะพักไว้ก่อนแล้วกลับมาลองใหม่
     private static final int MAX_RETRIES = 3;          // ลองกี่ครั้งต่อช่อง
     private static final int BLOCK_TICKS = 200;        // พักช่องที่ปลูกพลาดไว้กี่ tick (200 = 10 วินาที) ก่อนกลับมา
     private static final double NEAR_RADIUS = 10.0;    // หาช่องใกล้ตัวในรัศมีนี้ก่อน
 
     private static final List<BlockPos> path = new ArrayList<>();
-    private static int current = -1;   // ช่องที่กำลังทำอยู่ (index ใน path)
+    private static int cursor;         // (โหมดตามแถว) ช่องถัดไปตามลำดับแถว
+    private static int current = -1;   // (โหมดใกล้สุดก่อน) ช่องที่กำลังทำอยู่ (index ใน path)
+    private static boolean lastRetry;
+    private static final List<Integer> missed = new ArrayList<>();
     private static int pass;
     private static int stuck;
     private static int cursorTicks;
@@ -131,9 +138,12 @@ public final class BambooPlanter {
             xPositive = !xPositive;
         }
 
+        cursor = 0;
         current = -1;
         pass = 0;
         lastWork = -1;
+        lastRetry = false;
+        missed.clear();
         yawVel = 0.0f;
         pitchVel = 0.0f;
         dodgeTicks = 0;
@@ -243,48 +253,80 @@ public final class BambooPlanter {
         if (++t == 1 || t % 10 == 0) updateProgress(level, p.blockPosition().getY());
         int refY = p.blockPosition().getY();
 
-        // เลือกช่องที่จะปลูก: ทำช่องเดิมให้เสร็จก่อน ถ้าไม่มีให้เลือกช่องที่ "ใกล้ตัวที่สุด"
+        // เลือกช่องที่จะปลูก
         BlockPos target = null;
-        if (current >= 0) {
-            BlockPos c = path.get(current);
-            if (!level.hasChunkAt(c)) {
-                releaseKeys(mc);
-                return;
-            }
-            target = findPlantPos(level, c.getX(), c.getZ(), refY);
-            if (target == null) current = -1;   // ปลูกแล้ว (หรือปลูกไม่ได้แล้ว)
-        }
-        if (current < 0) {
-            current = pickNearest(level, p, refY);
+        int work = -1;
+        boolean retry = false;
+        if (NEAREST_FIRST) {
+            // ทำช่องเดิมให้เสร็จก่อน ถ้าไม่มีให้เลือกช่องที่ "ใกล้ตัวที่สุด"
             if (current >= 0) {
                 BlockPos c = path.get(current);
+                if (!level.hasChunkAt(c)) {
+                    releaseKeys(mc);
+                    return;
+                }
                 target = findPlantPos(level, c.getX(), c.getZ(), refY);
+                if (target == null) current = -1;   // ปลูกแล้ว (หรือปลูกไม่ได้แล้ว)
+            }
+            if (current < 0) {
+                current = pickNearest(level, p, refY);
+                if (current >= 0) {
+                    BlockPos c = path.get(current);
+                    target = findPlantPos(level, c.getX(), c.getZ(), refY);
+                }
+            }
+            work = current;
+        } else {
+            // ตามลำดับแถวเหมือนเดิม: ช่องที่เคยพลาดและถึงเวลาย้อนกลับไปปลูกใหม่ก่อน ไม่งั้นช่องถัดไปตามเส้นทาง
+            int r = pickRetry(level, refY);
+            if (r >= 0) {
+                BlockPos cell = path.get(r);
+                target = findPlantPos(level, cell.getX(), cell.getZ(), refY);
+                if (target != null) {
+                    work = r;
+                    retry = true;
+                }
+            }
+            if (target == null) {
+                while (cursor < path.size()) {
+                    BlockPos cell = path.get(cursor);
+                    if (!level.hasChunkAt(cell)) {
+                        releaseKeys(mc);
+                        return;
+                    }
+                    target = findPlantPos(level, cell.getX(), cell.getZ(), refY);
+                    if (target != null) break;
+                    cursor++;
+                }
+                work = cursor;
             }
         }
         if (target == null) {
             // ไม่เหลือช่องให้เลือกแล้ว: ตรวจซ้ำหาช่องตกค้างที่เคยลองจนครบครั้ง
             if (pass < MAX_PASSES && anyLeft(level, p)) {
                 pass++;
+                cursor = 0;
+                current = -1;
+                missed.clear();
                 Arrays.fill(tries, 0);
                 Arrays.fill(blockedUntil, 0);
-                current = -1;
                 resetMotion();
                 return;
             }
             stop(p, true);
             return;
         }
-        int work = current;
 
-        if (work != lastWork) {
+        if (work != lastWork || retry != lastRetry) {
             lastWork = work;
+            lastRetry = retry;
             cursorTicks = 0;
             missTicks = 0;
             dodgeCount = 0;
             dodgeTicks = 0;
         }
         if (++cursorTicks > TARGET_TIMEOUT) {
-            giveUp(work);   // ปลูกไม่สำเร็จ: พักช่องนี้ไว้ก่อน ไปช่องอื่น แล้วค่อยกลับมาลองใหม่
+            giveUp(work, retry);   // ปลูกไม่สำเร็จ: ข้ามไปก่อน แล้วกลับมาปลูกใหม่ทีหลัง
             releaseKeys(mc);
             return;
         }
@@ -333,7 +375,7 @@ public final class BambooPlanter {
                     stuck = 0;
                     lastPos = null;
                     if (++dodgeCount > MAX_DODGES) {
-                        giveUp(work);
+                        giveUp(work, retry);
                         releaseKeys(mc);
                         return;
                     }
@@ -388,11 +430,32 @@ public final class BambooPlanter {
         return -1;
     }
 
-    /** ปลูกช่องนี้ไม่สำเร็จ: นับครั้ง พักไว้ก่อน แล้วไปช่องอื่น */
-    private static void giveUp(int idx) {
+    /** (โหมดตามแถว) ช่องที่เคยพลาดและถึงเวลาย้อนกลับไปปลูกใหม่ (เดินเลยมาแล้วอย่างน้อย N ช่อง หรือสุดเส้นทางแล้ว); ไม่มี = -1 */
+    private static int pickRetry(ClientLevel level, int refY) {
+        for (int i = 0; i < missed.size(); i++) {
+            int m = missed.get(i);
+            BlockPos c = path.get(m);
+            if (!level.hasChunkAt(c) || findPlantPos(level, c.getX(), c.getZ(), refY) == null) {
+                missed.remove(i);   // ปลูกแล้ว (หรือปลูกไม่ได้แล้ว) ไม่ต้องกลับไป
+                i--;
+                continue;
+            }
+            if (cursor >= path.size() || cursor - m >= RETRY_AFTER_CELLS) return m;
+        }
+        return -1;
+    }
+
+    /** ปลูกช่องนี้ไม่สำเร็จ: นับครั้ง ข้ามไปก่อน แล้วกลับมาลองใหม่ทีหลัง (ไม่เกิน MAX_RETRIES ครั้ง) */
+    private static void giveUp(int idx, boolean retry) {
         tries[idx]++;
-        blockedUntil[idx] = t + BLOCK_TICKS;
-        current = -1;
+        if (NEAREST_FIRST) {
+            blockedUntil[idx] = t + BLOCK_TICKS;
+            current = -1;
+        } else {
+            if (retry) missed.remove(Integer.valueOf(idx));
+            else cursor++;
+            if (tries[idx] < MAX_RETRIES && !missed.contains(idx)) missed.add(idx);
+        }
         dodgeTicks = 0;
         dodgeCount = 0;
         resetMotion();
