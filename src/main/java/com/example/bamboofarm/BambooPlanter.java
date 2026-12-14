@@ -7,6 +7,7 @@ import java.util.List;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -14,6 +15,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -82,11 +84,15 @@ public final class BambooPlanter {
     private static int[] tries;
     private static int[] blockedUntil;
 
-    // เติมไผ่จากกระเป๋าลง hotbar เมื่อไผ่ใน hotbar หมด
-    private static final int RESTOCK_WAIT_TICKS = 8;   // รอผลการย้ายกี่ tick ก่อนลองใหม่
-    private static final int RESTOCK_MAX_TRIES = 5;
+    // เติมไผ่เมื่อไผ่ใน hotbar หมด: เปิดหน้าต่างกระเป๋า Shift+คลิกซ้ายดึงไผ่ลง hotbar จนเต็ม แล้วปิดหน้าต่าง
+    private static final int RESTOCK_OPEN_WAIT = 8;    // รอหลังเปิดหน้าต่าง (tick)
+    private static final int RESTOCK_CLICK_WAIT = 3;   // รอระหว่างคลิกแต่ละครั้ง (tick) + สุ่มเพิ่ม 0-2
+    private static final int RESTOCK_MAX_CLICKS = 12;
+    private static int restockPhase;       // 0 = ไม่ได้เติม, 1 = กำลังคลิกดึงไผ่, 2 = รอปิดหน้าต่าง
+    private static int restockWait;
+    private static int restockClicks;
+    private static int restockFails;
     private static int restockCooldown;
-    private static int restockTries;
     private static boolean noBambooNotified;
 
     // ใช้คำนวณความคืบหน้า
@@ -102,7 +108,8 @@ public final class BambooPlanter {
         if (active) {
             // กำลังปลูกอยู่ (เช่น รอไผ่) แล้วสั่ง start อีก = ปลูกต่อ ไม่ต้องเริ่มใหม่
             noBambooNotified = false;
-            restockTries = 0;
+            restockFails = 0;
+            restockPhase = 0;
             restockCooldown = 0;
             SurveyWand.msg(p, "ปลูกต่อ");
             return;
@@ -134,7 +141,8 @@ public final class BambooPlanter {
         tries = new int[path.size()];
         blockedUntil = new int[path.size()];
         restockCooldown = 0;
-        restockTries = 0;
+        restockFails = 0;
+        restockPhase = 0;
         noBambooNotified = false;
         resetMotion();
 
@@ -197,6 +205,12 @@ public final class BambooPlanter {
             releaseKeys(mc);
             return;
         }
+        // กำลังเติมไผ่ (หน้าต่างกระเป๋าเปิดอยู่เพราะม็อดเปิดเอง)
+        if (restockPhase != 0) {
+            runRestock(mc, p);
+            return;
+        }
+
         // เปิดเมนูอยู่ (เมาส์ไม่ได้ถูกล็อกในเกม) -> พัก
         if (!mc.mouseHandler.isMouseGrabbed()) {
             releaseKeys(mc);
@@ -205,7 +219,7 @@ public final class BambooPlanter {
             return;
         }
         if (!selectBamboo(p)) {
-            // ไผ่ใน hotbar หมด: หยุดเดินรอ แล้วลองดึงไผ่จากกระเป๋าลง hotbar ให้เอง (เหมือน Shift+คลิกซ้ายในหน้าต่างกระเป๋า)
+            // ไผ่ใน hotbar หมด: หยุดเดิน แล้วเปิดกระเป๋าดึงไผ่ลงมาเหมือนผู้เล่นทำเอง
             releaseKeys(mc);
             yawVel = 0.0f;
             pitchVel = 0.0f;
@@ -213,8 +227,8 @@ public final class BambooPlanter {
                 restockCooldown--;
                 return;
             }
-            if (restockFromInventory(mc, p)) {
-                restockCooldown = RESTOCK_WAIT_TICKS;
+            if (restockFails < 3 && hasBambooInMain(p) && mc.gui.screen() == null) {
+                beginRestock(mc, p);
                 return;
             }
             if (!noBambooNotified) {
@@ -224,7 +238,7 @@ public final class BambooPlanter {
             return;
         }
         noBambooNotified = false;
-        restockTries = 0;
+        restockFails = 0;
 
         if (++t == 1 || t % 10 == 0) updateProgress(level, p.blockPosition().getY());
         int refY = p.blockPosition().getY();
@@ -471,38 +485,81 @@ public final class BambooPlanter {
         return new Vec3(target.getX() + 0.5, target.getY() + 0.3, target.getZ() + 0.5);
     }
 
-    /** ย้ายไผ่จากกระเป๋า (ช่อง 9-35) ลง hotbar; คืน true ถ้าส่งคำสั่งย้ายแล้ว */
-    private static boolean restockFromInventory(Minecraft mc, LocalPlayer p) {
-        if (restockTries >= RESTOCK_MAX_TRIES) return false;
+    private static boolean hasBambooInMain(LocalPlayer p) {
         Inventory inv = p.getInventory();
-        int src = -1;
         for (int i = 9; i < 36; i++) {
-            if (inv.getItem(i).is(Items.BAMBOO)) {
-                src = i;
-                break;
-            }
+            if (inv.getItem(i).is(Items.BAMBOO)) return true;
         }
-        if (src < 0) return false;
+        return false;
+    }
 
-        // ช่อง hotbar ปลายทาง: ช่องว่างช่องแรก ถ้าเต็มใช้ช่องที่ถืออยู่ (ของเดิมจะถูกสลับกลับไปที่กระเป๋า)
-        int hot = -1;
+    /** เปิดหน้าต่างกระเป๋า (เหมือนกด E) แล้วเริ่มคลิกดึงไผ่ในอีก tick หลังจากนี้ */
+    private static void beginRestock(Minecraft mc, LocalPlayer p) {
+        mc.gui.setScreen(new InventoryScreen(p));
+        restockPhase = 1;
+        restockWait = RESTOCK_OPEN_WAIT;
+        restockClicks = 0;
+    }
+
+    /** ทำทีละขั้น: Shift+คลิกซ้ายที่ช่องไผ่ในกระเป๋าทีละช่องจน hotbar เต็ม หรือไม่มีไผ่เหลือ แล้วปิดหน้าต่าง */
+    private static void runRestock(Minecraft mc, LocalPlayer p) {
+        if (restockWait > 0) {
+            restockWait--;
+            return;
+        }
+        if (restockPhase == 1) {
+            if (!(mc.gui.screen() instanceof InventoryScreen)) {   // ผู้เล่นปิดหน้าต่างเอง
+                restockPhase = 0;
+                restockCooldown = 5;
+                return;
+            }
+            int src = restockSource(p);
+            if (src >= 0 && restockClicks < RESTOCK_MAX_CLICKS) {
+                if (containerClick(mc, p, src, 0, "QUICK_MOVE")) {   // = Shift + คลิกซ้าย
+                    restockClicks++;
+                    restockWait = RESTOCK_CLICK_WAIT + p.getRandom().nextInt(3);
+                } else {
+                    restockFails = 3;   // คำสั่งคลิกใช้ไม่ได้ ไม่ต้องลองซ้ำ
+                    restockPhase = 2;
+                    restockWait = 2;
+                }
+                return;
+            }
+            restockPhase = 2;
+            restockWait = 5;
+            return;
+        }
+        // ปิดหน้าต่างกระเป๋า
+        p.closeContainer();
+        restockPhase = 0;
+        restockCooldown = 3;
+        if (!selectBamboo(p)) restockFails++;
+        else restockFails = 0;
+    }
+
+    /** ช่องไผ่ในกระเป๋า (9-35) ที่ควรดึงลงต่อ; -1 ถ้า hotbar เต็มแล้วหรือไม่มีไผ่เหลือ */
+    private static int restockSource(LocalPlayer p) {
+        Inventory inv = p.getInventory();
+        boolean room = false;
         for (int i = 0; i < 9; i++) {
-            if (inv.getItem(i).isEmpty()) {
-                hot = i;
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || (st.is(Items.BAMBOO) && st.getCount() < st.getMaxStackSize())) {
+                room = true;
                 break;
             }
         }
-        if (hot < 0) hot = inv.getSelectedSlot();
-
-        restockTries++;
-        return swapIntoHotbar(mc, p, src, hot);
+        if (!room) return -1;
+        for (int i = 9; i < 36; i++) {
+            if (inv.getItem(i).is(Items.BAMBOO)) return i;
+        }
+        return -1;
     }
 
     /**
-     * สลับช่องในกระเป๋ากับช่อง hotbar (เหมือนกดเลข 1-9 ค้างไว้ตอนชี้ช่องในหน้าต่างกระเป๋า)
-     * ใช้ reflection เพราะชื่อเมธอดคลิกคอนเทนเนอร์เปลี่ยนไปตามเวอร์ชันของเกม
+     * คลิกช่องในคอนเทนเนอร์ที่เปิดอยู่ (mode = QUICK_MOVE คือ Shift+คลิก)
+     * ใช้ reflection เพราะชื่อเมธอดคลิกเปลี่ยนไปตามเวอร์ชันของเกม
      */
-    private static boolean swapIntoHotbar(Minecraft mc, LocalPlayer p, int menuSlot, int hotbarIndex) {
+    private static boolean containerClick(Minecraft mc, LocalPlayer p, int slot, int button, String mode) {
         try {
             Object gm = mc.gameMode;
             for (Method m : gm.getClass().getMethods()) {
@@ -511,12 +568,12 @@ public final class BambooPlanter {
                 Class<?>[] pt = m.getParameterTypes();
                 if (pt.length != 5 || pt[0] != int.class || pt[1] != int.class || pt[2] != int.class
                         || !pt[3].isEnum() || !pt[4].isInstance(p)) continue;
-                Object swap = null;
+                Object modeValue = null;
                 for (Object c : pt[3].getEnumConstants()) {
-                    if (((Enum<?>) c).name().equals("SWAP")) swap = c;
+                    if (((Enum<?>) c).name().equals(mode)) modeValue = c;
                 }
-                if (swap == null) continue;
-                m.invoke(gm, p.inventoryMenu.containerId, menuSlot, hotbarIndex, swap, p);
+                if (modeValue == null) continue;
+                m.invoke(gm, p.containerMenu.containerId, slot, button, modeValue, p);
                 return true;
             }
         } catch (Exception e) {
