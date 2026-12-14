@@ -1,9 +1,9 @@
 package com.example.bamboofarm;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -22,76 +22,91 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * วิ่งปลูกไผ่ทีละต้นตามลำดับแบบงูเลื้อย (การเคลื่อนไหวเหมือน jar e106ab):
- *  - วิ่งตามช่องถัดไปที่จะปลูกอย่างต่อเนื่อง หัวหมุนนุ่มๆ ไปมองช่องนั้นจริง
- *  - เข้าใกล้ช่องจนลำแสงเล็งไม่เฉี่ยวต้นอื่น แล้วกดคลิกขวาของเกมเอง (มีท่าแกว่งแขน)
- *  - กดปลูกเฉพาะตอน crosshair ชี้ช่องเป้าหมายจริง ถ้าถูกบังนานเกินไปจะวางตรงๆ แทน (กันค้าง)
- *
- * ระบบรอบๆ เหมือนเวอร์ชันล่าสุด:
- *  - นับ % ความคืบหน้า (progress / areaA / areaB) ให้หลอดใน HUD อ่าน
- *  - ย่อหน้าต่างได้: ปิด pauseOnLostFocus ระหว่างปลูก และวางตรงๆ เมื่อหน้าต่างไม่ active
- *  - ปลูกครบแล้วล้างมาร์ค A/B
+ * ระบบปลูกแบบเดิม (เวอร์ชัน _1): เดินตามช่องทีละช่องแบบงูเลื้อย เล็งด้วยการหันที่ค่อยๆ เร่ง/ผ่อน
+ * เดินเข้าใกล้ช่องจนห่างราว 1 บล็อกแล้วกดคลิกขวาเมื่อเคอร์เซอร์ของเกมชี้ตรงช่องที่จะปลูก
+ * (ถ้าเคอร์เซอร์ไม่ตรงนานเกินไปจะสั่งวางตรงๆ เป็นทางสำรอง)
+ * เพิ่มตัวแปร progress / areaA / areaB ให้หลอด % ในแผง UI อ่านไปแสดง
  */
 public final class BambooPlanter {
     private BambooPlanter() {}
 
     public static boolean active;
 
-    /** ความคืบหน้าการปลูก 0..1 (ให้หลอด % ใน HUD อ่าน) */
+    /** ความคืบหน้า 0..1 ให้ BambooProgress ใช้วาดหลอด % */
     public static float progress;
-    /** พื้นที่ (มาร์ค A/B) ที่ progress นี้เป็นของ */
     public static BlockPos areaA;
     public static BlockPos areaB;
 
-    // ---- การหมุนหัวแบบนุ่ม (ค่าเดียวกับ jar e106ab) ----
+    // การหันมุมมอง
     private static final float YAW_GAIN = 0.28f;
-    private static final float YAW_MAX = 12.0f;        // องศา/tick สูงสุดซ้าย-ขวา
+    private static final float YAW_MAX = 12.0f;
     private static final float YAW_ACCEL = 2.5f;
     private static final float PITCH_GAIN = 0.22f;
     private static final float PITCH_MAX = 6.0f;
     private static final float PITCH_ACCEL = 1.2f;
 
-    // ---- การวิ่งและการปลูก (ค่าเดียวกับ jar e106ab) ----
-    private static final double WALK_STOP_DIST = 0.9;  // เข้าใกล้ช่องเท่านี้แล้วปล่อยปุ่มเดิน
-    private static final double PLACE_MAX_DIST = 1.15; // ระยะแนวราบสูงสุดที่ยอมกดวาง
-    private static final int MISS_TICKS_FALLBACK = 6;  // crosshair ชี้ไม่ตรงนานเท่านี้ -> วางตรงๆ แทน
-    private static final float ALIGN_TOL = 10.0f;      // เล็งคลาดได้กี่องศาก่อนกดวาง
-    private static final int STUCK_TICKS = 40;         // ไม่ขยับกี่ tick ถือว่าติด
-    private static final int TARGET_TIMEOUT = 160;     // ช่องเดียวไม่คืบหน้าเกินนี้ให้ข้าม
-    private static final int MAX_PASSES = 2;           // วนตรวจรอบสุดท้ายเพื่อซ่อมช่องที่พลาด
+    private static final double WALK_STOP_DIST = 0.9;   // ใกล้ช่องกว่านี้แล้วหยุดเดิน
+    private static final double PLACE_MAX_DIST = 1.15;  // ไกลกว่านี้ไม่คลิกปลูก
+    private static final int MISS_TICKS_FALLBACK = 6;   // เคอร์เซอร์ไม่ตรงกี่ tick ถึงสั่งวางตรงๆ
+    private static final int STUCK_TICKS = 40;
+    private static final int TARGET_TIMEOUT = 240;      // ช่องเดียวใช้เวลาเกินนี้ให้ข้าม (แล้วกลับมาปลูกใหม่ทีหลัง)
+    private static final int MAX_PASSES = 2;            // วนตรวจช่องตกค้างได้กี่รอบ
 
-    // ---- ส่วนเสริมของระบบล่าสุด ----
-    private static final double BLIND_HORIZ = 2.4;     // หน้าต่างไม่ active: วางตรงๆ ที่ระยะนี้
-    private static final double REACH = 4.4;           // ระยะตาถึงผิวพื้นสูงสุดตอนวางตรงๆ
-    private static final int DIRECT_DELAY = 4;         // หน่วงระหว่างวางตรงๆ
-    private static final int MAX_ATTEMPTS = 3;
+    // เดินชนของ: STUCK_TICKS (40 tick = 2 วินาที) แล้วก้าวหลบข้าง จากนั้นเดินหน้าต่อ
+    private static final int DODGE_SIDE_TICKS = 7;      // ก้าวหลบข้างกี่ tick (~1.5 บล็อก)
+    private static final int DODGE_FORWARD_TICKS = 16;  // แล้วเดินหน้าต่ออีกกี่ tick
+    private static final int MAX_DODGES = 3;            // หลบกี่ครั้งต่อช่องก่อนยอมข้ามไปก่อน
 
-    private static final List<BlockPos> path = new ArrayList<>(); // ลำดับช่องแบบงูเลื้อย (y ไม่ใช้)
-    private static final Map<Long, Integer> attempts = new HashMap<>();
+    // เลือกช่องที่ใกล้ตัวที่สุดก่อนเสมอ; ช่องที่ปลูกพลาดจะพักไว้ก่อนแล้วกลับมาลองใหม่
+    private static final int MAX_RETRIES = 3;          // ลองกี่ครั้งต่อช่อง
+    private static final int BLOCK_TICKS = 200;        // พักช่องที่ปลูกพลาดไว้กี่ tick (200 = 10 วินาที) ก่อนกลับมา
+    private static final double NEAR_RADIUS = 10.0;    // หาช่องใกล้ตัวในรัศมีนี้ก่อน
 
-    private static int cursor;
+    private static final List<BlockPos> path = new ArrayList<>();
+    private static int current = -1;   // ช่องที่กำลังทำอยู่ (index ใน path)
     private static int pass;
-    private static int t;
     private static int stuck;
     private static int cursorTicks;
-    private static int lastCursor;
     private static int missTicks;
-    private static int directCooldown;
-    private static Vec3 lastPos;
     private static float yawVel;
     private static float pitchVel;
-    private static boolean savedPauseOnLostFocus;
-    private static boolean pauseOverridden;
-    private static int areaY;            // ความสูงของพื้นที่ (จากมาร์ค A)
-    private static boolean[] eligible;   // ช่องที่นับเป็นเป้าหมาย (ปลูกได้หรือปลูกแล้ว)
+    private static int lastWork;
+    private static Vec3 lastPos;
+
+    // หลบสิ่งกีดขวาง
+    private static int dodgeTicks;
+    private static int dodgeDir;       // +1 = ก้าวไปซ้าย, -1 = ไปขวา
+    private static int dodgeCount;
+
+    // ช่องที่ปลูกพลาด: นับครั้งที่ลอง และเวลาที่พักไว้ถึง (นับเป็น t)
+    private static int[] tries;
+    private static int[] blockedUntil;
+
+    // เติมไผ่จากกระเป๋าลง hotbar เมื่อไผ่ใน hotbar หมด
+    private static final int RESTOCK_WAIT_TICKS = 8;   // รอผลการย้ายกี่ tick ก่อนลองใหม่
+    private static final int RESTOCK_MAX_TRIES = 5;
+    private static int restockCooldown;
+    private static int restockTries;
+    private static boolean noBambooNotified;
+
+    // ใช้คำนวณความคืบหน้า
+    private static boolean[] eligible;
     private static int eligibleCount;
+    private static int t;
 
     public static int areaOf(BlockPos a, BlockPos b) {
         return (Math.abs(a.getX() - b.getX()) + 1) * (Math.abs(a.getZ() - b.getZ()) + 1);
     }
 
     public static void start(LocalPlayer p) {
-        Minecraft mc = Minecraft.getInstance();
+        if (active) {
+            // กำลังปลูกอยู่ (เช่น รอไผ่) แล้วสั่ง start อีก = ปลูกต่อ ไม่ต้องเริ่มใหม่
+            noBambooNotified = false;
+            restockTries = 0;
+            restockCooldown = 0;
+            SurveyWand.msg(p, "ปลูกต่อ");
+            return;
+        }
         BlockPos a = SurveyWand.a, b = SurveyWand.b;
         int minX = Math.min(a.getX(), b.getX()), maxX = Math.max(a.getX(), b.getX());
         int minZ = Math.min(a.getZ(), b.getZ()), maxZ = Math.max(a.getZ(), b.getZ());
@@ -108,17 +123,30 @@ public final class BambooPlanter {
             }
             xPositive = !xPositive;
         }
-        attempts.clear();
 
-        // นับช่องเป้าหมายทั้งหมด (ช่องที่ปลูกได้ หรือปลูกไว้แล้ว) เพื่อคิดเป็น %
+        current = -1;
+        pass = 0;
+        lastWork = -1;
+        yawVel = 0.0f;
+        pitchVel = 0.0f;
+        dodgeTicks = 0;
+        dodgeCount = 0;
+        tries = new int[path.size()];
+        blockedUntil = new int[path.size()];
+        restockCooldown = 0;
+        restockTries = 0;
+        noBambooNotified = false;
+        resetMotion();
+
+        // เตรียมคำนวณความคืบหน้า: นับเฉพาะช่องที่ปลูกได้ (หรือปลูกแล้ว)
         areaA = a;
         areaB = b;
-        areaY = a.getY();
-        progress = 0f;
+        progress = 0.0f;
+        t = 0;
+        ClientLevel lvl = Minecraft.getInstance().level;
+        int startY = p.blockPosition().getY();
         eligible = new boolean[path.size()];
         eligibleCount = 0;
-        ClientLevel lvl = mc.level;
-        int startY = levelY(p);
         for (int i = 0; i < path.size(); i++) {
             BlockPos c = path.get(i);
             boolean ok = lvl == null || !lvl.hasChunkAt(c)
@@ -128,51 +156,26 @@ public final class BambooPlanter {
             if (ok) eligibleCount++;
         }
 
-        cursor = 0;
-        pass = 0;
-        lastCursor = -1;
-        cursorTicks = 0;
-        missTicks = 0;
-        directCooldown = 0;
-        t = 0;
-        yawVel = 0;
-        pitchVel = 0;
-        resetMotion();
-
-        // กันเกมเปิดเมนูพัก (pause) อัตโนมัติเวลาหน้าต่างไม่ได้โฟกัส/ถูกย่อ
-        if (!pauseOverridden) {
-            savedPauseOnLostFocus = mc.options.pauseOnLostFocus;
-            pauseOverridden = true;
-        }
-        mc.options.pauseOnLostFocus = false;
-
         active = true;
         SurveyWand.msg(p, "เริ่มวิ่งปลูก " + path.size() + " ช่อง (/plant stop เพื่อหยุด) ถือไผ่ไว้ใน hotbar");
     }
 
-    /** announce = true หมายถึงปลูกครบแล้ว (ล้างมาร์คให้) */
     public static void stop(LocalPlayer p, boolean announce) {
         active = false;
-        Minecraft mc = Minecraft.getInstance();
-        releaseKeys(mc);
-        restoreOptions(mc);
+        releaseKeys(Minecraft.getInstance());
         if (announce) {
-            progress = 1f;
+            // ปลูกครบแล้ว: หลอดเต็ม 100% และล้างมาร์ค ไฮไลต์สีฟ้าจะได้ไม่กลับมาเมื่อขุดไผ่ไปเก็บ
+            progress = 1.0f;
             SurveyWand.a = null;
             SurveyWand.b = null;
             if (p != null) SurveyWand.msg(p, "ปลูกครบแล้ว (ล้างมาร์คแล้ว)");
         }
     }
 
-    private static void restoreOptions(Minecraft mc) {
-        if (pauseOverridden) {
-            mc.options.pauseOnLostFocus = savedPauseOnLostFocus;
-            pauseOverridden = false;
-        }
-    }
-
     private static void releaseKeys(Minecraft mc) {
         mc.options.keyUp.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
         mc.options.keySprint.setDown(false);
         mc.options.keyJump.setDown(false);
         mc.options.keyUse.setDown(false);
@@ -192,190 +195,235 @@ public final class BambooPlanter {
                 || !level.dimension().equals(SurveyWand.dimension)) {
             active = false;
             releaseKeys(mc);
-            restoreOptions(mc);
             return;
         }
-        // เปิดเมนู/แชท/ช่องเก็บของอยู่ -> พัก (ไม่เกี่ยวกับหน้าต่างถูกย่อหรือไม่)
-        if (mc.gui.screen() != null) {
+        // เปิดเมนูอยู่ (เมาส์ไม่ได้ถูกล็อกในเกม) -> พัก
+        if (!mc.mouseHandler.isMouseGrabbed()) {
             releaseKeys(mc);
-            yawVel = 0;
-            pitchVel = 0;
+            yawVel = 0.0f;
+            pitchVel = 0.0f;
             return;
         }
         if (!selectBamboo(p)) {
-            // ไผ่หมดพอดีตอนปลูกเสร็จ (ต้องอยู่ที่พื้นที่จริงๆ ถึงจะนับว่าเสร็จและล้างมาร์ค)
-            if (nearArea(p) && !anyLeft(level, levelY(p))) {
-                stop(p, true);
+            // ไผ่ใน hotbar หมด: หยุดเดินรอ แล้วลองดึงไผ่จากกระเป๋าลง hotbar ให้เอง (เหมือน Shift+คลิกซ้ายในหน้าต่างกระเป๋า)
+            releaseKeys(mc);
+            yawVel = 0.0f;
+            pitchVel = 0.0f;
+            if (restockCooldown > 0) {
+                restockCooldown--;
                 return;
             }
-            if (AutoStock.enabled) { // เปิด auto stock -> ไปเติมไผ่แล้วกลับมาปลูกต่อ (เก็บมาร์คไว้)
-                stop(p, false);
-                AutoStock.begin(p);
+            if (restockFromInventory(mc, p)) {
+                restockCooldown = RESTOCK_WAIT_TICKS;
                 return;
             }
-            SurveyWand.msg(p, "ไม่มีไผ่ใน hotbar แล้ว หยุดปลูก (/auto stock หรือกด N เพื่อเติมไผ่อัตโนมัติ)");
-            stop(p, false);
+            if (!noBambooNotified) {
+                noBambooNotified = true;
+                SurveyWand.msg(p, "ไผ่หมด รออยู่ ใส่ไผ่เพิ่มแล้วจะปลูกต่อเอง (/plant stop เพื่อหยุด)");
+            }
             return;
         }
+        noBambooNotified = false;
+        restockTries = 0;
 
-        t++;
-        int refY = levelY(p);
-        if (t == 1 || t % 10 == 0) updateProgress(level, refY);
+        if (++t == 1 || t % 10 == 0) updateProgress(level, p.blockPosition().getY());
+        int refY = p.blockPosition().getY();
 
-        // 1) หาช่องถัดไปที่ต้องปลูก (ข้ามช่องที่ปลูกแล้ว/ปลูกไม่ได้)
-        BlockPos spot = null;
-        while (cursor < path.size()) {
-            BlockPos c = path.get(cursor);
-            if (!level.hasChunkAt(c)) { // ชังก์ยังไม่โหลด รอก่อน
+        // เลือกช่องที่จะปลูก: ทำช่องเดิมให้เสร็จก่อน ถ้าไม่มีให้เลือกช่องที่ "ใกล้ตัวที่สุด"
+        BlockPos target = null;
+        if (current >= 0) {
+            BlockPos c = path.get(current);
+            if (!level.hasChunkAt(c)) {
                 releaseKeys(mc);
                 return;
             }
-            spot = findPlantPos(level, c.getX(), c.getZ(), refY);
-            if (spot != null && attempts.getOrDefault(spot.asLong(), 0) < MAX_ATTEMPTS) break;
-            spot = null;
-            cursor++;
+            target = findPlantPos(level, c.getX(), c.getZ(), refY);
+            if (target == null) current = -1;   // ปลูกแล้ว (หรือปลูกไม่ได้แล้ว)
         }
-
-        if (spot == null) { // จบเส้นทาง -> ตรวจซ่อมช่องที่พลาด
-            if (pass < MAX_PASSES && anyLeft(level, refY)) {
-                pass++;
-                cursor = 0;
-                resetMotion();
-                return;
+        if (current < 0) {
+            current = pickNearest(level, p, refY);
+            if (current >= 0) {
+                BlockPos c = path.get(current);
+                target = findPlantPos(level, c.getX(), c.getZ(), refY);
             }
-            if (!nearArea(p)) { // ไม่ได้อยู่ที่พื้นที่ปลูก (เช่น ยังวาร์ปกลับไม่เสร็จ) -> ห้ามนับว่าเสร็จ ห้ามล้างมาร์ค
-                SurveyWand.msg(p, "ตอนนี้คุณไม่ได้อยู่ใกล้พื้นที่ปลูก หยุดไว้ก่อน (มาร์คยังอยู่)");
-                stop(p, false);
+        }
+        if (target == null) {
+            // ไม่เหลือช่องให้เลือกแล้ว: ตรวจซ้ำหาช่องตกค้างที่เคยลองจนครบครั้ง
+            if (pass < MAX_PASSES && anyLeft(level, p)) {
+                pass++;
+                Arrays.fill(tries, 0);
+                Arrays.fill(blockedUntil, 0);
+                current = -1;
+                resetMotion();
                 return;
             }
             stop(p, true);
             return;
         }
+        int work = current;
 
-        if (cursor != lastCursor) {
-            lastCursor = cursor;
+        if (work != lastWork) {
+            lastWork = work;
             cursorTicks = 0;
             missTicks = 0;
+            dodgeCount = 0;
+            dodgeTicks = 0;
         }
-        if (++cursorTicks > TARGET_TIMEOUT) { // ช่องนี้ไม่คืบหน้า ข้ามไป
-            attempts.merge(spot.asLong(), 1, Integer::sum);
-            cursor++;
-            resetMotion();
+        if (++cursorTicks > TARGET_TIMEOUT) {
+            giveUp(work);   // ปลูกไม่สำเร็จ: พักช่องนี้ไว้ก่อน ไปช่องอื่น แล้วค่อยกลับมาลองใหม่
             releaseKeys(mc);
             return;
         }
 
-        // 2) เล็ง: ค่อยๆ หันไปที่ช่องเป้าหมาย
-        Vec3 aim = aimPoint(level, spot);
+        // เล็งไปที่ช่อง
+        Vec3 aim = aimPoint(level, target);
         Vec3 eye = p.getEyePosition();
         double dx = aim.x - eye.x;
         double dy = aim.y - eye.y;
         double dz = aim.z - eye.z;
         double horiz = Math.sqrt(dx * dx + dz * dz);
-
-        // ใกล้จนมุม yaw ไม่นิ่ง -> คง yaw เดิมไว้ ไม่ให้หัวสะบัด
-        float yaw = horiz < 0.4 ? p.getYRot()
-                : (float) (Mth.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f;
+        float yaw = horiz < 0.4 ? p.getYRot() : (float) (Mth.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f;
         float pitch = (float) (-(Mth.atan2(dy, horiz) * 180.0 / Math.PI));
         turn(p, yaw, pitch);
 
         float yawErr = Math.abs(Mth.wrapDegrees(yaw - p.getYRot()));
         float pitchErr = Math.abs(pitch - p.getXRot());
 
-        // 3) วิ่ง: เข้าหาช่องเป้าหมายจนถึงระยะที่วางได้
+        // เดินเข้าหาช่อง
         boolean walking = horiz > WALK_STOP_DIST;
         boolean forward = walking && yawErr < 50.0f;
-        mc.options.keyUp.setDown(forward);
-        mc.options.keySprint.setDown(forward && yawErr < 25.0f);
-        mc.options.keyJump.setDown(forward && p.horizontalCollision && p.onGround());
 
-        if (forward) {
-            Vec3 pos = p.position();
-            if (lastPos != null && pos.distanceToSqr(lastPos) < 0.0009) stuck++; else stuck = 0;
-            lastPos = pos;
-            if (stuck > STUCK_TICKS) { // ติดสิ่งกีดขวาง ข้ามช่องนี้
-                cursor++;
-                resetMotion();
-                releaseKeys(mc);
-                return;
-            }
-        } else {
+        if (dodgeTicks > 0) {
+            // กำลังหลบสิ่งกีดขวาง: ก้าวหลบข้างก่อน แล้วเดินหน้าต่อไปหาช่อง
+            dodgeTicks--;
+            boolean sidePhase = dodgeTicks >= DODGE_FORWARD_TICKS;
+            mc.options.keyUp.setDown(!sidePhase && walking);
+            mc.options.keyLeft.setDown(sidePhase && dodgeDir > 0);
+            mc.options.keyRight.setDown(sidePhase && dodgeDir < 0);
+            mc.options.keySprint.setDown(false);
+            mc.options.keyJump.setDown(p.horizontalCollision && p.onGround());
             resetMotion();
+        } else {
+            mc.options.keyLeft.setDown(false);
+            mc.options.keyRight.setDown(false);
+            mc.options.keyUp.setDown(forward);
+            mc.options.keySprint.setDown(forward && yawErr < 25.0f);
+            mc.options.keyJump.setDown(forward && p.horizontalCollision && p.onGround());
+
+            if (forward) {
+                Vec3 pos = p.position();
+                stuck = (lastPos != null && pos.distanceToSqr(lastPos) < 9.0E-4) ? stuck + 1 : 0;
+                lastPos = pos;
+                if (stuck > STUCK_TICKS) {
+                    // ชนของเกิน 2 วินาที: หลบ (ข้ามช่องก็ต่อเมื่อหลบหลายครั้งแล้วยังไม่รอด)
+                    stuck = 0;
+                    lastPos = null;
+                    if (++dodgeCount > MAX_DODGES) {
+                        giveUp(work);
+                        releaseKeys(mc);
+                        return;
+                    }
+                    startDodge(level, p);
+                }
+            } else {
+                resetMotion();
+            }
         }
 
-        // 4) ปลูก: กดปุ่มใช้ไอเทมของเกมเอง เฉพาะตอน crosshair ชี้ช่องเป้าหมายจริง
-        Vec3 hit = new Vec3(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5);
-        boolean windowActive = mc.isWindowActive();
-        boolean inPosition = horiz <= PLACE_MAX_DIST && yawErr < ALIGN_TOL && pitchErr < ALIGN_TOL;
-        boolean canPlace = windowActive && inPosition && hitMatches(mc, spot);
+        // ปลูกเมื่อเข้าใกล้ + หันตรง + เคอร์เซอร์ชี้ที่ช่องนั้นจริง
+        boolean inPosition = horiz <= PLACE_MAX_DIST && yawErr < 10.0f && pitchErr < 10.0f;
+        boolean canPlace = inPosition && hitMatches(mc, target);
         mc.options.keyUse.setDown(canPlace);
-
-        if (directCooldown > 0) directCooldown--;
-        if (!windowActive) {
-            // หน้าต่างถูกย่อ/ไม่ active: crosshair ไม่อัปเดต -> วางตรงๆ
-            if (horiz <= BLIND_HORIZ && eye.distanceTo(hit) <= REACH) {
-                directPlace(mc, p, spot, hit);
-            }
-        } else if (canPlace) {
+        if (canPlace) {
             missTicks = 0;
         } else if (inPosition && ++missTicks >= MISS_TICKS_FALLBACK) {
-            // crosshair โดนอย่างอื่นบังนานเกินไป -> วางตรงๆ กันค้าง
-            directPlace(mc, p, spot, hit);
+            // เคอร์เซอร์ไม่ตรงนานเกินไป: สั่งวางตรงๆ เป็นทางสำรอง
+            Vec3 hit = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
+            BlockHitResult result = new BlockHitResult(hit, Direction.UP, target.below(), false);
+            mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
             missTicks = 0;
         }
     }
 
-    /** วางตรงๆ ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (ตัวสำรอง) */
-    private static void directPlace(Minecraft mc, LocalPlayer p, BlockPos spot, Vec3 hit) {
-        if (directCooldown > 0) return;
-        BlockHitResult result = new BlockHitResult(hit, Direction.UP, spot.below(), false);
-        mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
-        attempts.merge(spot.asLong(), 1, Integer::sum);
-        directCooldown = DIRECT_DELAY;
+    /**
+     * เลือกช่องที่ยังต้องปลูกและ "ใกล้ตัวผู้เล่นที่สุด" (หาในรัศมีใกล้ตัวก่อน ไม่เจอค่อยหาทั้งพื้นที่)
+     * ข้ามช่องที่ลองครบครั้งแล้ว และช่องที่เพิ่งปลูกพลาดซึ่งยังพักอยู่ (ถ้าเหลือแต่ช่องที่พักอยู่ก็ยอมเลือก)
+     */
+    private static int pickNearest(ClientLevel level, LocalPlayer p, int refY) {
+        double px = p.getX(), pz = p.getZ();
+        double[] radii = {NEAR_RADIUS * NEAR_RADIUS, Double.MAX_VALUE};
+        for (int mode = 0; mode < 2; mode++) {          // mode 0 = เคารพเวลาพัก, mode 1 = ไม่สนเวลาพัก
+            for (double radiusSq : radii) {
+                int best = -1;
+                double bestD = Double.MAX_VALUE;
+                for (int i = 0; i < path.size(); i++) {
+                    if (tries[i] >= MAX_RETRIES) continue;
+                    if (mode == 0 && t < blockedUntil[i]) continue;
+                    BlockPos c = path.get(i);
+                    double dx = c.getX() + 0.5 - px, dz = c.getZ() + 0.5 - pz;
+                    double d = dx * dx + dz * dz;
+                    if (d >= radiusSq || d >= bestD) continue;
+                    if (!level.hasChunkAt(c)) continue;
+                    if (findPlantPos(level, c.getX(), c.getZ(), refY) == null) continue;
+                    best = i;
+                    bestD = d;
+                }
+                if (best >= 0) return best;
+            }
+        }
+        return -1;
     }
 
-    /** crosshair ชี้ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (หรือชี้พืชที่จะถูกแทนที่) หรือไม่ */
+    /** ปลูกช่องนี้ไม่สำเร็จ: นับครั้ง พักไว้ก่อน แล้วไปช่องอื่น */
+    private static void giveUp(int idx) {
+        tries[idx]++;
+        blockedUntil[idx] = t + BLOCK_TICKS;
+        current = -1;
+        dodgeTicks = 0;
+        dodgeCount = 0;
+        resetMotion();
+    }
+
+    /** เลือกด้านที่โล่งแล้วเริ่มก้าวหลบ (ถ้าโล่งทั้งสองด้านจะสลับซ้ายขวาทุกครั้ง) */
+    private static void startDodge(ClientLevel level, LocalPlayer p) {
+        double yaw = Math.toRadians(p.getYRot());
+        double lxv = Math.cos(yaw), lzv = Math.sin(yaw);   // เวกเตอร์ซ้ายของผู้เล่น
+        boolean leftFree = sideFree(level, p, lxv, lzv);
+        boolean rightFree = sideFree(level, p, -lxv, -lzv);
+        if (leftFree == rightFree) dodgeDir = (dodgeCount % 2 == 1) ? 1 : -1;
+        else dodgeDir = leftFree ? 1 : -1;
+        dodgeTicks = DODGE_SIDE_TICKS + DODGE_FORWARD_TICKS;
+    }
+
+    private static boolean sideFree(ClientLevel level, LocalPlayer p, double dx, double dz) {
+        BlockPos feet = BlockPos.containing(p.getX() + dx * 0.9, p.getY(), p.getZ() + dz * 0.9);
+        for (int up = 0; up <= 1; up++) {
+            BlockPos q = feet.above(up);
+            if (!level.getBlockState(q).getCollisionShape(level, q).isEmpty()) return false;
+        }
+        return true;
+    }
+
     private static boolean hitMatches(Minecraft mc, BlockPos target) {
-        if (!(mc.hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) {
+        HitResult hitResult = mc.hitResult;
+        if (!(hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) {
             return false;
         }
         BlockPos hp = bhr.getBlockPos();
         return (hp.equals(target.below()) && bhr.getDirection() == Direction.UP) || hp.equals(target);
     }
 
-    private static boolean anyLeft(ClientLevel level, int refY) {
-        for (BlockPos c : path) {
-            if (!level.hasChunkAt(c)) continue;
-            BlockPos s = findPlantPos(level, c.getX(), c.getZ(), refY);
-            if (s != null && attempts.getOrDefault(s.asLong(), 0) < MAX_ATTEMPTS) return true;
+    private static boolean anyLeft(ClientLevel level, LocalPlayer p) {
+        int refY = p.blockPosition().getY();
+        for (BlockPos cell : path) {
+            if (level.hasChunkAt(cell) && findPlantPos(level, cell.getX(), cell.getZ(), refY) != null) {
+                return true;
+            }
         }
         return false;
     }
 
-    // ------------------------------------------------------------ ตำแหน่งอ้างอิง
-
-    /**
-     * ความสูงที่ใช้หาช่อง: ถ้าผู้เล่นอยู่ใกล้ระดับของพื้นที่ใช้ความสูงผู้เล่น (ตามเนิน)
-     * แต่ถ้าอยู่คนละระดับ (เช่น ยืนอยู่ที่ stock) ใช้ความสูงของมาร์คแทน
-     * เพื่อไม่ให้คิดว่า "ไม่มีช่องให้ปลูก" แล้วล้างมาร์ค
-     */
-    private static int levelY(LocalPlayer p) {
-        int py = p.blockPosition().getY();
-        return Math.abs(py - areaY) <= 3 ? py : areaY;
-    }
-
-    /** ผู้เล่นอยู่ใกล้พื้นที่ที่มาร์คไว้หรือไม่ (ขอบเขตพื้นที่ขยายออก 20 บล็อก) */
-    private static boolean nearArea(LocalPlayer p) {
-        BlockPos a = areaA, b = areaB;
-        if (a == null || b == null) return true;
-        double minX = Math.min(a.getX(), b.getX()) - 20, maxX = Math.max(a.getX(), b.getX()) + 21;
-        double minZ = Math.min(a.getZ(), b.getZ()) - 20, maxZ = Math.max(a.getZ(), b.getZ()) + 21;
-        return p.getX() >= minX && p.getX() <= maxX
-                && p.getZ() >= minZ && p.getZ() <= maxZ
-                && Math.abs(p.getY() - areaY) <= 12;
-    }
-
-    // ------------------------------------------------------------ ความคืบหน้า
+    // ---------- ความคืบหน้า ----------
 
     private static boolean isPlanted(ClientLevel level, int x, int z, int refY) {
         for (int dy = -2; dy <= 2; dy++) {
@@ -385,10 +433,9 @@ public final class BambooPlanter {
         return false;
     }
 
-    /** นับช่องที่ปลูกแล้วเทียบกับช่องเป้าหมายทั้งหมด (เรียกทุก 10 tick) */
     private static void updateProgress(ClientLevel level, int refY) {
         if (eligible == null || eligibleCount == 0) {
-            progress = 1f;
+            progress = 1.0f;
             return;
         }
         int done = 0;
@@ -397,22 +444,16 @@ public final class BambooPlanter {
             BlockPos c = path.get(i);
             if (level.hasChunkAt(c) && isPlanted(level, c.getX(), c.getZ(), refY)) done++;
         }
-        progress = Math.min(1f, done / (float) eligibleCount);
+        progress = Math.min(1.0f, (float) done / (float) eligibleCount);
     }
 
-    // ------------------------------------------------------------ เครื่องมือ
+    // ---------- การหัน / เล็ง ----------
 
-    /**
-     * หมุนมุมมองเข้าหาเป้าหมายแบบนุ่ม: ความเร็วหมุนแปรตามระยะที่เหลือ
-     * และเปลี่ยนความเร็วได้ทีละนิดเท่านั้น จึงไม่สะบัด
-     */
     private static void turn(LocalPlayer p, float yaw, float pitch) {
         float dyaw = Mth.wrapDegrees(yaw - p.getYRot());
         float dpitch = pitch - p.getXRot();
-
         yawVel = approach(yawVel, Mth.clamp(dyaw * YAW_GAIN, -YAW_MAX, YAW_MAX), YAW_ACCEL);
         pitchVel = approach(pitchVel, Mth.clamp(dpitch * PITCH_GAIN, -PITCH_MAX, PITCH_MAX), PITCH_ACCEL);
-
         p.setYRot(p.getYRot() + yawVel);
         p.setXRot(Mth.clamp(p.getXRot() + pitchVel, -90.0f, 90.0f));
     }
@@ -428,6 +469,60 @@ public final class BambooPlanter {
             return new Vec3(ground.getX() + 0.5, ground.getY() + 0.95, ground.getZ() + 0.5);
         }
         return new Vec3(target.getX() + 0.5, target.getY() + 0.3, target.getZ() + 0.5);
+    }
+
+    /** ย้ายไผ่จากกระเป๋า (ช่อง 9-35) ลง hotbar; คืน true ถ้าส่งคำสั่งย้ายแล้ว */
+    private static boolean restockFromInventory(Minecraft mc, LocalPlayer p) {
+        if (restockTries >= RESTOCK_MAX_TRIES) return false;
+        Inventory inv = p.getInventory();
+        int src = -1;
+        for (int i = 9; i < 36; i++) {
+            if (inv.getItem(i).is(Items.BAMBOO)) {
+                src = i;
+                break;
+            }
+        }
+        if (src < 0) return false;
+
+        // ช่อง hotbar ปลายทาง: ช่องว่างช่องแรก ถ้าเต็มใช้ช่องที่ถืออยู่ (ของเดิมจะถูกสลับกลับไปที่กระเป๋า)
+        int hot = -1;
+        for (int i = 0; i < 9; i++) {
+            if (inv.getItem(i).isEmpty()) {
+                hot = i;
+                break;
+            }
+        }
+        if (hot < 0) hot = inv.getSelectedSlot();
+
+        restockTries++;
+        return swapIntoHotbar(mc, p, src, hot);
+    }
+
+    /**
+     * สลับช่องในกระเป๋ากับช่อง hotbar (เหมือนกดเลข 1-9 ค้างไว้ตอนชี้ช่องในหน้าต่างกระเป๋า)
+     * ใช้ reflection เพราะชื่อเมธอดคลิกคอนเทนเนอร์เปลี่ยนไปตามเวอร์ชันของเกม
+     */
+    private static boolean swapIntoHotbar(Minecraft mc, LocalPlayer p, int menuSlot, int hotbarIndex) {
+        try {
+            Object gm = mc.gameMode;
+            for (Method m : gm.getClass().getMethods()) {
+                String n = m.getName();
+                if (!n.equals("handleContainerInput") && !n.equals("handleInventoryMouseClick")) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length != 5 || pt[0] != int.class || pt[1] != int.class || pt[2] != int.class
+                        || !pt[3].isEnum() || !pt[4].isInstance(p)) continue;
+                Object swap = null;
+                for (Object c : pt[3].getEnumConstants()) {
+                    if (((Enum<?>) c).name().equals("SWAP")) swap = c;
+                }
+                if (swap == null) continue;
+                m.invoke(gm, p.inventoryMenu.containerId, menuSlot, hotbarIndex, swap, p);
+                return true;
+            }
+        } catch (Exception e) {
+            BambooFarmClient.LOGGER.warn("Bamboo Farm: restock click failed", e);
+        }
+        return false;
     }
 
     private static boolean selectBamboo(LocalPlayer p) {
