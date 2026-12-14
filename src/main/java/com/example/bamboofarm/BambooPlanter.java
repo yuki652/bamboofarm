@@ -82,6 +82,7 @@ public final class BambooPlanter {
     private static float pitchVel;
     private static boolean savedPauseOnLostFocus;
     private static boolean pauseOverridden;
+    private static int areaY;            // ความสูงของพื้นที่ (จากมาร์ค A)
     private static boolean[] eligible;   // ช่องที่นับเป็นเป้าหมาย (ปลูกได้หรือปลูกแล้ว)
     private static int eligibleCount;
 
@@ -112,11 +113,12 @@ public final class BambooPlanter {
         // นับช่องเป้าหมายทั้งหมด (ช่องที่ปลูกได้ หรือปลูกไว้แล้ว) เพื่อคิดเป็น %
         areaA = a;
         areaB = b;
+        areaY = a.getY();
         progress = 0f;
         eligible = new boolean[path.size()];
         eligibleCount = 0;
         ClientLevel lvl = mc.level;
-        int startY = p.blockPosition().getY();
+        int startY = levelY(p);
         for (int i = 0; i < path.size(); i++) {
             BlockPos c = path.get(i);
             boolean ok = lvl == null || !lvl.hasChunkAt(c)
@@ -201,7 +203,8 @@ public final class BambooPlanter {
             return;
         }
         if (!selectBamboo(p)) {
-            if (!anyLeft(level, p.blockPosition().getY())) { // ไผ่หมดพอดีตอนปลูกเสร็จ
+            // ไผ่หมดพอดีตอนปลูกเสร็จ (ต้องอยู่ที่พื้นที่จริงๆ ถึงจะนับว่าเสร็จและล้างมาร์ค)
+            if (nearArea(p) && !anyLeft(level, levelY(p))) {
                 stop(p, true);
                 return;
             }
@@ -216,7 +219,7 @@ public final class BambooPlanter {
         }
 
         t++;
-        int refY = p.blockPosition().getY();
+        int refY = levelY(p);
         if (t == 1 || t % 10 == 0) updateProgress(level, refY);
 
         // 1) หาช่องถัดไปที่ต้องปลูก (ข้ามช่องที่ปลูกแล้ว/ปลูกไม่ได้)
@@ -238,6 +241,11 @@ public final class BambooPlanter {
                 pass++;
                 cursor = 0;
                 resetMotion();
+                return;
+            }
+            if (!nearArea(p)) { // ไม่ได้อยู่ที่พื้นที่ปลูก (เช่น ยังวาร์ปกลับไม่เสร็จ) -> ห้ามนับว่าเสร็จ ห้ามล้างมาร์ค
+                SurveyWand.msg(p, "ตอนนี้คุณไม่ได้อยู่ใกล้พื้นที่ปลูก หยุดไว้ก่อน (มาร์คยังอยู่)");
+                stop(p, false);
                 return;
             }
             stop(p, true);
@@ -342,6 +350,29 @@ public final class BambooPlanter {
             if (s != null && attempts.getOrDefault(s.asLong(), 0) < MAX_ATTEMPTS) return true;
         }
         return false;
+    }
+
+    // ------------------------------------------------------------ ตำแหน่งอ้างอิง
+
+    /**
+     * ความสูงที่ใช้หาช่อง: ถ้าผู้เล่นอยู่ใกล้ระดับของพื้นที่ใช้ความสูงผู้เล่น (ตามเนิน)
+     * แต่ถ้าอยู่คนละระดับ (เช่น ยืนอยู่ที่ stock) ใช้ความสูงของมาร์คแทน
+     * เพื่อไม่ให้คิดว่า "ไม่มีช่องให้ปลูก" แล้วล้างมาร์ค
+     */
+    private static int levelY(LocalPlayer p) {
+        int py = p.blockPosition().getY();
+        return Math.abs(py - areaY) <= 3 ? py : areaY;
+    }
+
+    /** ผู้เล่นอยู่ใกล้พื้นที่ที่มาร์คไว้หรือไม่ (ขอบเขตพื้นที่ขยายออก 20 บล็อก) */
+    private static boolean nearArea(LocalPlayer p) {
+        BlockPos a = areaA, b = areaB;
+        if (a == null || b == null) return true;
+        double minX = Math.min(a.getX(), b.getX()) - 20, maxX = Math.max(a.getX(), b.getX()) + 21;
+        double minZ = Math.min(a.getZ(), b.getZ()) - 20, maxZ = Math.max(a.getZ(), b.getZ()) + 21;
+        return p.getX() >= minX && p.getX() <= maxX
+                && p.getZ() >= minZ && p.getZ() <= maxZ
+                && Math.abs(p.getY() - areaY) <= 12;
     }
 
     // ------------------------------------------------------------ ความคืบหน้า
