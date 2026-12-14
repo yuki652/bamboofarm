@@ -44,7 +44,7 @@ public final class AutoStock {
 
     public static boolean enabled;
 
-    private enum Stage { IDLE, HOME_WAIT, FIND, OPEN_WAIT, TAKE_WAIT, CLOSE_WAIT, SEND_BACK, BACK_WAIT }
+    private enum Stage { IDLE, HOME_WAIT, FIND, OPEN_WAIT, TAKE_WAIT, CLOSE_WAIT, SEND_BACK, BACK_WAIT, WAIT_RETURN, SETTLE }
 
     // ---- จังหวะเวลา (tick: 20 tick = 1 วินาที) ----
     private static final int HOME_WAIT_TICKS = 60;   // รอ 3 วิหลัง /home stock
@@ -56,6 +56,9 @@ public final class AutoStock {
     private static final int BACK_DELAY = 4;         // หน่วงระหว่างกด E กับ /back
     private static final int BACK_WAIT_TICKS = 60;   // รอให้ /back วาร์ปเสร็จก่อน /plant start
     private static final int MAX_STALLED_ROUNDS = 3; // วนเติมแล้วไม่คืบหน้ากี่รอบถึงหยุด
+    private static final int RETURN_WAIT_TICKS = 200; // รอให้ /back พากลับถึงที่เดิมได้นานสุด (10 วิ)
+    private static final double RETURN_RADIUS = 8.0; // ถือว่ากลับถึงแล้วเมื่ออยู่ห่างจุดเดิมไม่เกินนี้
+    private static final int SETTLE_TICKS = 20;      // รอให้ชังก์โหลดหลังกลับถึง ก่อนเริ่มปลูก
     private static final double BARREL_REACH = 4.6;
 
     private static Stage stage = Stage.IDLE;
@@ -65,6 +68,9 @@ public final class AutoStock {
     private static float progressAtBegin = -1f;
     private static int stalledRounds;
     private static KeyMapping toggleKey;
+    private static Vec3 returnPos;       // ตำแหน่งที่ยืนอยู่ก่อนไป /home stock (/back ต้องพากลับมาตรงนี้)
+    private static BlockPos savedA;      // สำรองมาร์คไว้ เผื่อถูกล้าง
+    private static BlockPos savedB;
 
     // ---- HUD: แถบใต้หลอด % (ตำแหน่งคำนวณจากแผง BambooUi + BambooProgress) ----
     private static final int X = 6;
@@ -142,6 +148,9 @@ public final class AutoStock {
             stalledRounds = 0;
         }
         progressAtBegin = BambooPlanter.progress;
+        returnPos = p.position();
+        savedA = SurveyWand.a;
+        savedB = SurveyWand.b;
         if (stalledRounds >= MAX_STALLED_ROUNDS) {
             fail(p, "เติมไผ่หลายรอบแล้วไม่คืบหน้า หยุด auto stock");
             return;
@@ -154,6 +163,7 @@ public final class AutoStock {
     }
 
     private static void fail(LocalPlayer p, String reason) {
+        restoreMarks();
         stage = Stage.IDLE;
         enabled = false;
         stalledRounds = 0;
@@ -239,7 +249,21 @@ public final class AutoStock {
             }
             case BACK_WAIT -> {
                 if (--timer > 0) return;
+                stage = Stage.WAIT_RETURN; // ยังไม่ปลูกจนกว่าจะกลับถึงที่เดิมจริงๆ
+                timer = RETURN_WAIT_TICKS;
+            }
+            case WAIT_RETURN -> {
+                if (returnPos == null || p.position().distanceTo(returnPos) <= RETURN_RADIUS) {
+                    stage = Stage.SETTLE;
+                    timer = SETTLE_TICKS;
+                } else if (--timer <= 0) {
+                    fail(p, "/back ยังพากลับพื้นที่ปลูกไม่ได้ (มาร์คยังอยู่ ลอง /back แล้วกด C หรือ /plant start เอง)");
+                }
+            }
+            case SETTLE -> {
+                if (--timer > 0) return;
                 stage = Stage.IDLE;
+                restoreMarks();
                 SurveyWand.setActive(p, true); // = /plant start
             }
             default -> stage = Stage.IDLE;
@@ -247,6 +271,12 @@ public final class AutoStock {
     }
 
     // ------------------------------------------------------------ การกระทำย่อย
+
+    /** ถ้ามาร์คถูกล้างระหว่างทาง ให้ใส่คืนจากที่สำรองไว้ */
+    private static void restoreMarks() {
+        if (SurveyWand.a == null && savedA != null) SurveyWand.a = savedA;
+        if (SurveyWand.b == null && savedB != null) SurveyWand.b = savedB;
+    }
 
     private static BlockPos findBarrel(ClientLevel level, LocalPlayer p) {
         Vec3 eye = p.getEyePosition();
