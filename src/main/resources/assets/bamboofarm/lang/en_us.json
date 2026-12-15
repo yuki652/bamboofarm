@@ -5,5 +5,8 @@
   "key.bamboofarm.mark_b": "Mark corner 2",
   "key.bamboofarm.toggle": "Start/stop planting",
   "key.category.bamboofarm.autostock": "Bamboo Farm - Auto Stock",
-  "key.bamboofarm.auto_stock": "Toggle auto stock"
+  "key.bamboofarm.auto_stock": "Toggle auto stock",
+  "key.category.bamboofarm.speed": "Bamboo Farm - Speed",
+  "key.bamboofarm.speed_up": "Planting speed up",
+  "key.bamboofarm.speed_down": "Planting speed down"
 }
