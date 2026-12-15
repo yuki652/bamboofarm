@@ -51,11 +51,8 @@ public final class BambooPlanter {
     private static final float PITCH_MAX = 6.0f;
     private static final float PITCH_ACCEL = 1.2f;
 
-    // ---- การวิ่งและการปลูก (ค่าเดียวกับ jar e106ab) ----
+    // ---- การวิ่งและการปลูก (ระยะวาง/ความไว ปรับตามระดับความเร็วใน PlantSpeed) ----
     private static final double WALK_STOP_DIST = 0.9;  // เข้าใกล้ช่องเท่านี้แล้วปล่อยปุ่มเดิน
-    private static final double PLACE_MAX_DIST = 1.15; // ระยะแนวราบสูงสุดที่ยอมกดวาง
-    private static final int MISS_TICKS_FALLBACK = 6;  // crosshair ชี้ไม่ตรงนานเท่านี้ -> วางตรงๆ แทน
-    private static final float ALIGN_TOL = 10.0f;      // เล็งคลาดได้กี่องศาก่อนกดวาง
     private static final int STUCK_TICKS = 40;         // ไม่ขยับกี่ tick ถือว่าติด
     private static final int TARGET_TIMEOUT = 160;     // ช่องเดียวไม่คืบหน้าเกินนี้ให้ข้าม
     private static final int MAX_PASSES = 2;           // วนตรวจรอบสุดท้ายเพื่อซ่อมช่องที่พลาด
@@ -63,7 +60,6 @@ public final class BambooPlanter {
     // ---- ส่วนเสริมของระบบล่าสุด ----
     private static final double BLIND_HORIZ = 2.4;     // หน้าต่างไม่ active: วางตรงๆ ที่ระยะนี้
     private static final double REACH = 4.4;           // ระยะตาถึงผิวพื้นสูงสุดตอนวางตรงๆ
-    private static final int DIRECT_DELAY = 4;         // หน่วงระหว่างวางตรงๆ
     private static final int MAX_ATTEMPTS = 3;
 
     private static final List<BlockPos> path = new ArrayList<>(); // ลำดับช่องแบบงูเลื้อย (y ไม่ใช้)
@@ -303,22 +299,27 @@ public final class BambooPlanter {
             resetMotion();
         }
 
-        // 4) ปลูก: กดปุ่มใช้ไอเทมของเกมเอง เฉพาะตอน crosshair ชี้ช่องเป้าหมายจริง
+        // 4) ปลูก: ระดับ 1-3 กดคลิกขวาของเกมเอง (ตอน crosshair ชี้ช่องจริง) / ระดับ 4-5 วางตรงๆ เลยเพื่อความไว
         Vec3 hit = new Vec3(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5);
         boolean windowActive = mc.isWindowActive();
-        boolean inPosition = horiz <= PLACE_MAX_DIST && yawErr < ALIGN_TOL && pitchErr < ALIGN_TOL;
-        boolean canPlace = windowActive && inPosition && hitMatches(mc, spot);
+        double placeDist = PlantSpeed.placeDist();
+        float tol = PlantSpeed.alignTol();
+        boolean aligned = yawErr < tol && pitchErr < tol;
+        boolean inPosition = horiz <= placeDist && aligned;
+        boolean direct = !windowActive || PlantSpeed.preferDirect();
+        boolean canPlace = !direct && inPosition && hitMatches(mc, spot);
         mc.options.keyUse.setDown(canPlace);
 
         if (directCooldown > 0) directCooldown--;
-        if (!windowActive) {
-            // หน้าต่างถูกย่อ/ไม่ active: crosshair ไม่อัปเดต -> วางตรงๆ
-            if (horiz <= BLIND_HORIZ && eye.distanceTo(hit) <= REACH) {
+        if (direct) {
+            // หน้าต่างถูกย่อ (crosshair ไม่อัปเดต) หรือเปิดโหมดเร็ว -> วางตรงๆ
+            double range = windowActive ? placeDist : BLIND_HORIZ;
+            if (horiz <= range && eye.distanceTo(hit) <= REACH && (!windowActive || aligned)) {
                 directPlace(mc, p, spot, hit);
             }
         } else if (canPlace) {
             missTicks = 0;
-        } else if (inPosition && ++missTicks >= MISS_TICKS_FALLBACK) {
+        } else if (inPosition && ++missTicks >= PlantSpeed.missTicks()) {
             // crosshair โดนอย่างอื่นบังนานเกินไป -> วางตรงๆ กันค้าง
             directPlace(mc, p, spot, hit);
             missTicks = 0;
@@ -331,7 +332,7 @@ public final class BambooPlanter {
         BlockHitResult result = new BlockHitResult(hit, Direction.UP, spot.below(), false);
         mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, result);
         attempts.merge(spot.asLong(), 1, Integer::sum);
-        directCooldown = DIRECT_DELAY;
+        directCooldown = PlantSpeed.directDelay();
     }
 
     /** crosshair ชี้ที่ผิวบนของพื้นใต้ช่องเป้าหมาย (หรือชี้พืชที่จะถูกแทนที่) หรือไม่ */
@@ -410,8 +411,16 @@ public final class BambooPlanter {
         float dyaw = Mth.wrapDegrees(yaw - p.getYRot());
         float dpitch = pitch - p.getXRot();
 
-        yawVel = approach(yawVel, Mth.clamp(dyaw * YAW_GAIN, -YAW_MAX, YAW_MAX), YAW_ACCEL);
-        pitchVel = approach(pitchVel, Mth.clamp(dpitch * PITCH_GAIN, -PITCH_MAX, PITCH_MAX), PITCH_ACCEL);
+        // ยิ่งระดับความเร็วสูง หัวยิ่งหมุนไว (คุมแรงเร่งให้เบรกทัน ไม่เลยเป้า)
+        float m = PlantSpeed.turnMul();
+        float yg = Math.min(0.6f, YAW_GAIN * m);
+        float yMax = YAW_MAX * m;
+        float yAcc = Math.max(YAW_ACCEL * m, yMax * yg * 0.6f);
+        float pg = Math.min(0.6f, PITCH_GAIN * m);
+        float pMax = PITCH_MAX * m;
+        float pAcc = Math.max(PITCH_ACCEL * m, pMax * pg * 0.6f);
+        yawVel = approach(yawVel, Mth.clamp(dyaw * yg, -yMax, yMax), yAcc);
+        pitchVel = approach(pitchVel, Mth.clamp(dpitch * pg, -pMax, pMax), pAcc);
 
         p.setYRot(p.getYRot() + yawVel);
         p.setXRot(Mth.clamp(p.getXRot() + pitchVel, -90.0f, 90.0f));
