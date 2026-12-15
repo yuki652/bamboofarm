@@ -25,6 +25,7 @@ public class BambooFarmClient implements ClientModInitializer {
         BambooHighlight.init();
         BambooProgress.init();
         AutoStock.init();
+        PlantSpeed.init();
 
         LOGGER.info("Bamboo Farm (client) loaded!");
     }
